@@ -1,6 +1,6 @@
 # Plan: Dooms on the CaP-Gym robosuite suite
 
-Status: counted run v1 done (G4); fixes made; code frozen at tag `bench-robosuite-v2` for counted run v2 (2026-11-28). Branch `feat/robosuite-benchmark`.
+Status: counted runs v1 and v2 done; code frozen at tag `bench-robosuite-v3` for counted run v3 (2026-11-28). Branch `feat/robosuite-benchmark`.
 
 ## Goal
 
@@ -153,6 +153,20 @@ tuning on the benchmark, so they are left as they are.
 Dev check after the fixes: restack 4/5; nut assembly 0/5 but no more refusals. Nut assembly now fails for want of a
 capability, not a bug: inserting the nut needs the nut's hole (offset from the grasped handle) aligned with the peg and
 slid down; the controllers only track the grasped point of a held object. Planned as a separate feature.
+
+## Counted run v2 (tag `bench-robosuite-v2`, 40 episodes, $8.25)
+
+| Task | v1 | v2 |
+|---|---|---|
+| cube_lifting | 10/10 | 9/10 |
+| cube_stack | 9/10 | 6/10 |
+| cube_restack | 4/10 | 7/10 |
+| nut_assembly | 0/10 | 0/10 |
+
+Restack improved; stack regressed (7 -> 18 model calls per episode). Cause: the stage rule counted any Gripper(open) as
+a release, and approach subtasks usually open the gripper first, so a plain pick-and-place went home to look again
+between approaching and grasping. Fix: only an open that releases something grasped earlier starts a new stage (unit
+tests in `tests/test_scene_stages.py`). Dev check after the fix: stack 5/5 at ~6 calls, restack 3/5.
 
 ## Gates (stop and report at each)
 

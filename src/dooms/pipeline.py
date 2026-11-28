@@ -151,11 +151,15 @@ class Pipeline:
         """Scene stage of each subtask: a release (Gripper open) may change the scene, so the subtasks after it are in
         a new stage. Keypoints first needed in a later stage are grounded when that stage begins, from a fresh look:
         at plan start they may be hidden (e.g. the top of a cube under another cube)."""
-        out, s = [], 0
+        out, s, holding = [], 0, False
         for r in recipes.recipes:
             out.append(s)
-            if any(c.type == "Gripper" and c.action == "open" for c in r.controllers):
-                s += 1
+            for c in sorted((c for c in r.controllers if c.type == "Gripper"), key=lambda c: c.stage):
+                if c.action == "close":
+                    holding = True
+                elif c.action == "open" and holding:      # a release; opening an empty gripper changes nothing
+                    holding = False
+                    s += 1
         return out
 
     def _stage_keypoints(self, recipes, start: int) -> list[str]:
