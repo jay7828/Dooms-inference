@@ -32,6 +32,7 @@ from .sim.mujoco_env import MuJoCoEnv
 from .task import TaskSpec
 
 MAX_EPISODE_SIM_SECONDS = 240.0
+HELD_SOURCE_RADIUS = 0.15      # m: keypoints a stage moves as held are attached at grasp if this close to the fingers
 
 
 class Infeasible(Exception):
@@ -107,6 +108,7 @@ class Pipeline:
             library = SkillLibrary(Path(lib_dir) if Path(lib_dir).is_absolute() else DATA_DIR / lib_dir)
         self.library = library
         self._infos: list[dict] = []
+        self._recipes, self._current = None, 0
         self._stage_start = 0          # recipe index where the current scene stage began (resume point for regrounds)
         self._plan_params = None
         self._final_ok: dict[int, bool] = {}
@@ -266,9 +268,29 @@ class Pipeline:
         """Runtime hook: a stage converged -> update what the robot is holding (keypoint tracking)."""
         actions = [c.action for c in stage if c.name == "Gripper"]
         if "close" in actions and self.env.state().gripper_width >= self.monitor.min_grasp_width:
-            self.store.on_grasp(list(self.store.kps), self.env.state())
+            s = self.env.state()
+            self.store.on_grasp(list(self.store.kps), s)
+            # keypoints this scene stage later MOVES as a held object (PosAlign source) are on the grasped object even
+            # when farther from the fingers (the centre of a ring held by its handle): attach them too
+            self.store.on_grasp([k for k in self._held_sources() if k in self.store.kps], s, radius=HELD_SOURCE_RADIUS)
         elif "open" in actions:
             self.store.on_release(self.env.state())
+
+    def _held_sources(self) -> list[str]:
+        """Object keypoints used as the moved point (PosAlign source) by subtasks of the current scene stage."""
+        recipes = getattr(self, "_recipes", None)
+        if recipes is None:
+            return []
+        stages = self._stages(recipes)
+        cur = stages[self._current]
+        out: list[str] = []
+        for i, r in enumerate(recipes.recipes):
+            if stages[i] != cur or i < self._current:
+                continue
+            for c in r.controllers:
+                if c.type == "PosAlign" and c.source and c.source not in ("eef_tcp",) and c.source not in out:
+                    out.append(c.source)
+        return out
 
     def _finger_dir(self, recipe, values: dict) -> np.ndarray:
         """Horizontal direction along which the open fingers will lie when this subtask grasps."""
@@ -354,6 +376,7 @@ class Pipeline:
         self.res.subtasks_total += len(dec.subtasks) - start
         for i in range(start, len(recipes.recipes)):
             recipe = recipes.recipes[i]
+            self._recipes, self._current = recipes, i
             if i > start and stages[i] != stages[i - 1]:      # a release may have changed the scene: look again
                 self._stage_start = i
                 todo = [k for k in self._stage_keypoints(recipes, i) if k not in self.store.kps]

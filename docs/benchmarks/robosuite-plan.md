@@ -182,6 +182,23 @@ Not attempted (count as 0): spill_wipe, two_arm_lift, two_arm_handover. AMP1 (Ge
 Remaining failures: restack 3x plan finished but not stacked, 1x wrongly infeasible; nut assembly 6x out of budget,
 3x plan finished (released above the peg). Results: `runs/capgym_robosuite/counted-v3/`.
 
+## Phase 2: close the gaps, then one full run on all 7 tasks
+
+Same rules as above: every capability is generic (no task names, no per-task hints), develops on dev episodes, and is
+checked against the scripted trials and the test suite. Order: smallest and most reusable first.
+
+| Step | Capability | Task it unlocks | What it needs | Estimate |
+|---|---|---|---|---|
+| A | Insertion: put a held object's opening over a post and slide it down | nut_assembly | (1) at grasp, attach every keypoint the plan later moves as a held object (not only points within 6 cm); (2) generic insertion guidance for the agents; (3) mechanical check with the scripted planner first | 0.5-1 day |
+| B | Wiping: sweep a tool over an area with light contact | spill_wipe | adapter for a robot with a wiping tool instead of a gripper; a coverage (raster) motion with force contact; grounding an area (its extent), not a point | ~1 day |
+| C | Two arms: one plan that drives two arms | two_arm_lift, two_arm_handover | adapter for two robots; each controller tagged with its arm; runtime stepping both arms together; agents told there are two arms; synchronised lift and a handover (one closes, then the other opens) | 2-3 days |
+| D | Full counted run | all 7 | 7 tasks x 100 episodes, frozen tag; ~$150-250 in model calls | ~1 day of runtime |
+
+Nut geometry (for A): an 8.8 cm square frame with a 4.5 cm square hole and a 3.2 cm wide handle whose centre is 5.4 cm
+from the hole's centre; the square peg is 3.2 cm wide and 13 cm tall. The hole clears the peg only if the nut is
+roughly square to it (at 45 deg the peg's 4.5 cm diagonal jams). Success: nut centre within 3 cm of the peg in x and y,
+lower than 5 cm above the table, gripper moved away.
+
 ## Gates (stop and report at each)
 
 | Gate | What | Seeds | Cost | Pass condition |

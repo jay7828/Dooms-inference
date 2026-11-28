@@ -59,6 +59,10 @@ SCENE_CONTEXT = ("Robot base is at x=0, y=0 (mounted about 0.11 m above the tabl
 
 # dev_ground_truth only: Dooms keypoint name -> robosuite body (first one present in the scene is used)
 DEV_OBJECTS = {"cube_red": ("cube_main", "cubeA_main"), "cube_green": ("cubeB_main",)}
+# dev_ground_truth only: named reference points -> (site or body giving the position, body giving the axis, +z offset)
+DEV_POINTS = {"nut_handle_top": ("SquareNut_handle_site", "SquareNut_main", 0.01),
+              "nut_hole_center": ("SquareNut_center_site", "SquareNut_main", 0.0),
+              "peg_top": ("peg1", "peg1", 0.10)}
 
 
 class StepBudgetExhausted(RuntimeError):
@@ -268,7 +272,23 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
                 return self.m.body(b).id
         raise KeyError(obj)
 
+    def _dev_point(self, name: str):
+        """dev_ground_truth only: (position, axis) of nut-assembly reference points, or None."""
+        if not self.dev_ground_truth or name not in DEV_POINTS:
+            return None
+        ref, body, dz = DEV_POINTS[name]
+        if mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_BODY, body) < 0:
+            return None
+        if mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_SITE, ref) >= 0:
+            p = self.d.site_xpos[self.m.site(ref).id]
+        else:
+            p = self.d.xpos[self.m.body(ref).id]
+        axis = self.R.T @ self.d.xmat[self.m.body(body).id].reshape(3, 3)[:, 0]
+        return self.to_frame(p + np.array([0.0, 0.0, dz])), axis
+
     def has_keypoint(self, name: str) -> bool:
+        if self._dev_point(name) is not None:
+            return True
         if not self.dev_ground_truth or not name.endswith("_top"):
             return False
         try:
@@ -282,6 +302,9 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         return float(max(self.m.geom_size[g][2] for g in geoms))
 
     def gt_keypoint(self, name: str):
+        dp = self._dev_point(name)
+        if dp is not None:
+            return dp[0], np.array([0.0, 0.0, 1.0])
         bid = self._dev_body(name[:-4])
         top = self.d.xpos[bid] + np.array([0, 0, self._half_height(bid)])
         return self.to_frame(top), np.array([0.0, 0.0, 1.0])
@@ -289,6 +312,9 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
     visible_keypoint = gt_keypoint
 
     def gt_axis(self, name: str):
+        dp = self._dev_point(name)
+        if dp is not None:
+            return dp[1], 90.0
         bid = self._dev_body(name[:-4])
         return self.R.T @ self.d.xmat[bid].reshape(3, 3)[:, 0], 90.0
 
