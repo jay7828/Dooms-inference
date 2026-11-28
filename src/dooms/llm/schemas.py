@@ -36,11 +36,11 @@ class ParamSpec(BaseModel):
 
 
 class ControllerSpec(BaseModel):
-    type: Literal["PosAlign", "AxisAlign", "YawAlign", "Force", "Gripper"]
+    type: Literal["PosAlign", "AxisAlign", "YawAlign", "Force", "Insert", "Gripper"]
     source: str | None = Field(None, description="PosAlign: point to move (eef_tcp or a held keypoint). "
                                                  "AxisAlign: vector to rotate, e.g. eef_z. YawAlign: eef_y")
     target: str | None = Field(None, description="PosAlign: static reference point. AxisAlign: reference vector")
-    axis: str | None = Field(None, description="PosAlign: x|y|z. Force: x|y|z|-x|-y|-z")
+    axis: str | None = Field(None, description="PosAlign: x|y|z. Force: x|y|z|-x|-y|-z.")
     param: str | None = Field(None, description="name of the symbolic parameter that supplies the number")
     action: Literal["open", "close", "width"] | None = None
     priority: int = 1

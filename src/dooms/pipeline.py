@@ -109,6 +109,7 @@ class Pipeline:
         self.library = library
         self._infos: list[dict] = []
         self._recipes, self._current = None, 0
+        self._reobserved = False       # held offset keypoints already looked at again for the current grasp
         self._stage_start = 0          # recipe index where the current scene stage began (resume point for regrounds)
         self._plan_params = None
         self._final_ok: dict[int, bool] = {}
@@ -275,6 +276,38 @@ class Pipeline:
             self.store.on_grasp([k for k in self._held_sources() if k in self.store.kps], s, radius=HELD_SOURCE_RADIUS)
         elif "open" in actions:
             self.store.on_release(self.env.state())
+            self._reobserved = False
+
+    def _reobserve_held(self, recipes) -> None:
+        """Once per grasp, after the held object is lifted clear: look again at held keypoints that are OFFSET from the
+        fingers (the centre of a ring held by its handle) and correct their offsets. An object shifts or turns while
+        the fingers close on it, and a 1 cm error at an offset point decides whether it fits over a post. The point is
+        lifted at its tracked height (a hole has no surface of its own)."""
+        if self._reobserved or not self.store.held or not hasattr(self.grounder, "refine_iters"):
+            return
+        s = self.env.state()
+        if s.tcp_pos[2] < 0.08:                                    # not lifted clear yet
+            return
+        names = [n for n, (r, _) in self.store.held.items() if np.linalg.norm((s.tcp_rot @ r)[:2]) > 0.02]
+        if not names:
+            return
+        self._reobserved = True
+        desc = {k.name: k for r in recipes.recipes for k in r.keypoints}
+        reqs = [desc[n] for n in names if n in desc]
+        if not reqs:
+            return
+        snap = self.store.snapshot(names, s)
+        try:
+            kps = self.grounder.ground(reqs, self.env.render("scene"), heights={n: float(snap[n].pos[2]) for n in names})
+        except (GroundingError, AgentError, ValueError) as e:
+            self.emit({"type": "status", "text": f"could not look again at the held object ({e}); keeping the estimate"})
+            return
+        for n, kp in kps.items():
+            if np.linalg.norm(kp.pos - snap[n].pos) < 0.04:          # larger jumps are implausible: keep the old one
+                moved = self.store.reattach(n, kp.pos, self.env.state())
+                self.res.subtask_log.append({"plan": "reobserve", "subtask": 0, "name": f"look again at held {n}",
+                                             "attempt": 0, "reason": f"corrected by {moved * 1000:.0f} mm", "ok": True,
+                                             "sim_s": 0.0, "gripper_mm": 0.0, "verdict": "", "script": "", "keypoints": {}})
 
     def _held_sources(self) -> list[str]:
         """Object keypoints used as the moved point (PosAlign source) by subtasks of the current scene stage."""
@@ -288,7 +321,7 @@ class Pipeline:
             if stages[i] != cur or i < self._current:
                 continue
             for c in r.controllers:
-                if c.type == "PosAlign" and c.source and c.source not in ("eef_tcp",) and c.source not in out:
+                if c.type in ("PosAlign", "Insert") and c.source and c.source not in ("eef_tcp",) and c.source not in out:
                     out.append(c.source)
         return out
 
@@ -413,6 +446,7 @@ class Pipeline:
                 self._final_ok[sid] = verdict.ok
                 if verdict.ok:
                     self.res.subtasks_ok += 1
+                    self._reobserve_held(recipes)
                     break
                 if attempt < pc["max_subtask_retries"] and out.reason == "timeout":
                     self.res.retries += 1

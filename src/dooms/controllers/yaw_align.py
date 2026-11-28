@@ -23,8 +23,10 @@ class YawAlign(Controller):
         self.priority, self.stage = priority, stage
         self._t: np.ndarray | None = None
         self._sym = 180.0
+        self._s_goal: np.ndarray | None = None   # set by choose_branch: a fixed goal direction for `source`
 
     def on_stage_start(self, ctx: Context) -> None:
+        self._s_goal = None
         try:
             self._t = ctx.vector(self.target).copy()
         except KeyError:            # no edge direction (round object / open surface): nothing to align to
@@ -33,11 +35,32 @@ class YawAlign(Controller):
         kp = ctx.keypoints.get(self.target[: -len("_axis")]) if self.target.endswith("_axis") else None
         self._sym = kp.axis_sym if kp is not None else 180.0
 
+    def branches(self, ctx: Context) -> list[float]:
+        """Rotations (rad, + = counter-clockwise) that each satisfy the alignment, one per symmetric orientation."""
+        if self._t is None:
+            return [0.0]
+        e0, sym = self._err(ctx), np.deg2rad(self._sym)
+        return [float((e0 + k * sym + np.pi) % (2 * np.pi) - np.pi) for k in range(max(1, round(2 * np.pi / sym)))]
+
+    def choose_branch(self, ctx: Context, rotation: float) -> None:
+        """Commit to one of `branches`: the source direction must end up rotated by `rotation` from where it is now."""
+        s = ctx.vector(self.source).copy()
+        s[2] = 0.0
+        if np.linalg.norm(s) < 1e-6:
+            return
+        c, si = np.cos(rotation), np.sin(rotation)
+        self._s_goal = np.array([[c, -si, 0], [si, c, 0], [0, 0, 1.0]]) @ (s / np.linalg.norm(s))
+
     def _err(self, ctx: Context) -> float:
         if self._t is None:
             return 0.0
         s = ctx.vector(self.source).copy()
         s[2] = 0.0
+        if self._s_goal is not None:
+            if np.linalg.norm(s) < 1e-6:
+                return 0.0
+            s = s / np.linalg.norm(s)
+            return float(np.arctan2(float(Z @ np.cross(s, self._s_goal)), float(s @ self._s_goal)))
         t = self._t.copy()
         t[2] = 0.0
         if np.linalg.norm(s) < 1e-6 or np.linalg.norm(t) < 1e-6:

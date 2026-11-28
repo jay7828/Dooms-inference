@@ -65,6 +65,9 @@ DEV_POINTS = {"nut_handle_top": ("SquareNut_handle_site", "SquareNut_main", 0.01
               "peg_top": ("peg1", "peg1", 0.10)}
 
 
+PERTURBATIONS = ("none", "camera", "lighting", "table", "all")
+
+
 class StepBudgetExhausted(RuntimeError):
     """The task's CaP-X step budget (robosuite horizon) is used up."""
 
@@ -77,7 +80,7 @@ def make_task(name: str, instruction: str, keypoints: dict[str, str] | None = No
 
 class CapxRobosuiteEnv(SimEnv, RobotInterface):
     def __init__(self, env_class: str, task: TaskSpec, cfg: dict, max_steps: int, privileged: bool = False,
-                 dev_ground_truth: bool = False):
+                 dev_ground_truth: bool = False, perturb: str = "none"):
         mod, cls = env_class.rsplit(".", 1)
         cwd = os.getcwd()
         os.chdir(CAPX_ROOT)                  # CaP-X resolves its controller configs relative to its checkout
@@ -94,6 +97,9 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         self.force_sensor = True
         self.n_joints = 7
         self.dev_ground_truth = dev_ground_truth
+        if perturb not in PERTURBATIONS:
+            raise ValueError(f"perturb must be one of {sorted(PERTURBATIONS)}")
+        self.perturb = perturb
         self.ground_truth_env = None          # Pipeline: no Dooms-side grading; CaP-X's task_completed() is the judge
         self.camera_name = self.capx.render_camera_names[0]
         self.width = self.height = 512                                 # CaP-X's render size
@@ -128,6 +134,31 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
             r.close()
         self._renderers.clear()
 
+    def _apply_perturbation(self) -> None:
+        """Environment change for robustness tests (visual only: the physics, the scene layout and CaP-X's success
+        check are untouched). Re-applied after every reset because robosuite rebuilds the model."""
+        m = self.m
+        kinds = {"all": ("camera", "lighting", "table")}.get(self.perturb, (self.perturb,))
+        if "camera" in kinds:                    # moved and turned task camera
+            cid = m.camera(self.camera_name).id
+            m.cam_pos[cid] += np.array([0.05, 0.06, -0.04])
+            q, turn = np.zeros(4), np.zeros(4)
+            mujoco.mju_axisAngle2Quat(turn, np.array([0.0, 1.0, 0.0]), np.deg2rad(6.0))
+            mujoco.mju_mulQuat(q, m.cam_quat[cid].copy(), turn)
+            m.cam_quat[cid] = q
+        if "lighting" in kinds:                  # dim light from the side
+            m.light_diffuse[:] *= 0.45
+            m.light_pos[:] = np.array([0.6, -1.6, 1.0])
+            m.vis.headlight.diffuse[:] = 0.15
+        if "table" in kinds:                     # dark brown table top instead of white
+            for g in range(m.ngeom):
+                if m.geom(g).name == "table_visual":
+                    if m.geom_matid[g] >= 0:
+                        m.mat_rgba[m.geom_matid[g]] = np.array([0.45, 0.32, 0.22, 1.0])
+                    m.geom_rgba[g] = np.array([0.45, 0.32, 0.22, 1.0])
+        if kinds != ("none",):
+            mujoco.mj_forward(m, self.d)
+
     def to_frame(self, p_world: np.ndarray) -> np.ndarray:
         return self.R.T @ (np.asarray(p_world, dtype=float) - self.o)
 
@@ -143,6 +174,7 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         finally:
             os.chdir(cwd)
         self._bind()
+        self._apply_perturbation()
         # CaP-X's own reset may already spend control steps (nut assembly settles for 100); they count against the
         # budget for every agent alike. Anything beyond that would mean the clock is not per episode.
         self.steps_at_reset = self.steps

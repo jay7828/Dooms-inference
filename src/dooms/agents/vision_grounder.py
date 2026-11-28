@@ -7,6 +7,7 @@ from ..controllers.base import Keypoint
 from ..llm.base import Image
 from ..llm.schemas import KeypointRequest, PixelPoints
 from ..perception.camera import RGBDObservation
+from ..perception.backproject import pixel_ray
 from ..perception.keypoints import lift_pixel
 from ..perception.viz import draw_grid, encode_png
 from .base import Agent, AgentError
@@ -61,7 +62,10 @@ class VisionGrounder(Agent):
         return x0 + zu / ZOOM, y0 + zv / ZOOM
 
     # -- public -----------------------------------------------------------------------------
-    def ground(self, requests: list[KeypointRequest], obs: RGBDObservation) -> dict[str, Keypoint]:
+    def ground(self, requests: list[KeypointRequest], obs: RGBDObservation,
+               heights: dict[str, float] | None = None) -> dict[str, Keypoint]:
+        """`heights`: keypoints whose height is already known (a held object's point): lift the pixel by intersecting
+        its viewing ray with that horizontal plane instead of using depth (depth sees through a hole)."""
         if not requests:
             return {}
         coarse = self._point(obs.rgb, requests, grid=80, label="coarse")
@@ -71,6 +75,13 @@ class VisionGrounder(Agent):
             u, v, visible = coarse[r.name]
             for _ in range(self.refine_iters):
                 u, v = self._zoom_refine(obs, r, u, v)
+            if heights and r.name in heights:
+                origin, ray = pixel_ray(obs.camera, u, v)
+                if abs(ray[2]) < 1e-3:
+                    raise GroundingError(f"{r.name}: the camera ray is horizontal")
+                self.last_pixels[r.name] = (u, v)
+                out[r.name] = Keypoint(r.name, origin + ray * (heights[r.name] - origin[2]) / ray[2], np.array([0.0, 0.0, 1.0]))
+                continue
             try:
                 kp = lift_pixel(obs, r.name, u, v)
                 if obs.depth is not None and kp.pos[2] < TABLE_Z and not _about_table(r):

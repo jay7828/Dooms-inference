@@ -8,7 +8,7 @@ from ..skills import NAME_RE, Skill, SkillLibrary, generalize, instantiate
 from .base import Agent
 
 EEF_VECTORS = {"eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis", "world_x", "world_y", "world_z"}
-UNIT = {"PosAlign": "m", "AxisAlign": "deg", "YawAlign": "deg", "Force": "N", "Gripper": "m"}
+UNIT = {"PosAlign": "m", "AxisAlign": "deg", "YawAlign": "deg", "Force": "N", "Insert": "m", "Gripper": "m"}
 
 
 class SkillGenerator(Agent):
@@ -108,7 +108,7 @@ class SkillGenerator(Agent):
                     raise ValueError(f"subtask {rec.subtask_id}: this robot has NO force sensor, so the Force controller is not "
                                      "available. Lower onto the surface with PosAlign and a small z offset instead "
                                      "(e.g. hold the object's keypoint at its own height + 0.003 m above the surface).")
-                if c.type in ("PosAlign", "AxisAlign", "YawAlign") and not (c.source and c.target):
+                if c.type in ("PosAlign", "AxisAlign", "YawAlign", "Insert") and not (c.source and c.target):
                     raise ValueError(f"subtask {rec.subtask_id}: {c.type} needs source and target")
                 if c.type == "PosAlign" and (c.axis or "z") not in ("x", "y", "z"):
                     raise ValueError(f"subtask {rec.subtask_id}: PosAlign axis must be x, y or z")
@@ -118,7 +118,10 @@ class SkillGenerator(Agent):
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper needs action open|close|width")
                 if c.type == "Gripper" and c.action == "width" and not c.param:
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper width needs a param")
-                if c.type in ("PosAlign", "AxisAlign", "YawAlign", "Force") and not c.param:
+                if c.type == "Insert" and c.source in ("eef_tcp", None):
+                    raise ValueError(f"subtask {rec.subtask_id}: Insert moves a HELD keypoint (e.g. the centre of the held "
+                                     "object's opening), not eef_tcp")
+                if c.type in ("PosAlign", "AxisAlign", "YawAlign", "Force", "Insert") and not c.param:
                     raise ValueError(f"subtask {rec.subtask_id}: {c.type} needs a symbolic param")
                 for n in (c.source, c.target):
                     for k in keypoints_in(n):
@@ -133,7 +136,7 @@ class SkillGenerator(Agent):
                         raise ValueError(f"subtask {rec.subtask_id}: YawAlign source must be eef_y and target <keypoint>_axis")
                     if c.type == "AxisAlign" and n not in EEF_VECTORS and not (n or "").endswith(("_normal", "_norm")) and "__to__" not in (n or ""):
                         raise ValueError(f"subtask {rec.subtask_id}: AxisAlign vectors must be eef_z or <keypoint>_normal")
-            motion = ("PosAlign", "AxisAlign", "YawAlign", "Force")
+            motion = ("PosAlign", "AxisAlign", "YawAlign", "Force", "Insert")
             for g in (c for c in rec.controllers if c.type == "Gripper" and c.action == "close"):
                 if any(c.type in motion and c.stage == g.stage for c in rec.controllers):
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper(close) is in the same stage as motion controllers, so the "

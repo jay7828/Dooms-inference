@@ -7,7 +7,12 @@ Rules
 - Use ONLY controller types from the library. For a grasp, prefer the scene-vocabulary keypoint that marks the HIGHEST
   graspable part of the object (the robot spec's palm limit) over inventing a lower one. A grasp point must lie ON
   solid material narrower than the gripper opening: for an object with a hole or opening (a ring, frame, mug, bowl),
-  grasp its handle or one side of its rim / wall, never the centre of the opening. Keypoints: prefer names from the scene vocabulary, but you are NOT
+  grasp its handle or one side of its rim / wall, never the centre of the opening.
+- Putting a held object ONTO a post or INTO a hole (a ring, frame or nut over a peg; a peg into a hole) is an
+  insertion, not a placement: grasp it by a graspable part, DEFINE a keypoint at the centre of its opening (or at its
+  tip), carry THAT keypoint to hover a few cm above the top of the post (PosAlign x, y, z; YawAlign to square it up
+  when both are square), then lower it with Insert all the way down before releasing. Releasing it on top of the post
+  is not enough. Keypoints: prefer names from the scene vocabulary, but you are NOT
   limited to it. When the task needs a place or feature that is not listed (a free spot on the table, the area
   beside or outside the box, the top of some other object, a point on a surface...), DEFINE a new keypoint: give it a
   snake_case name and add {name, description} to the `keypoints` list of a choice (once is enough for the whole plan; also

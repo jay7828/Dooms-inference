@@ -55,8 +55,14 @@ def run_task(args) -> None:
     cfg = deep_update(load_config(), {"sim": {"control_hz": spec["control_freq"]},
                                       "pipeline": {"wrist_refine": False, "skill_library_dir": None,
                                                    "record_video": True}})
-    env = CapxRobosuiteEnv(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"])
+    env = CapxRobosuiteEnv(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"], perturb=a.perturb)
     for ep in episodes:
+        if a.budget is not None:
+            spent = sum(float(json.loads(l).get("cost_usd") or 0) for f in out.glob("*.jsonl")
+                        for l in f.read_text().splitlines() if l.strip())
+            if spent >= a.budget:
+                print(f"{name:<14} budget reached (${spent:.2f} >= ${a.budget:.2f}); stopping before ep{ep:03d}", flush=True)
+                break
         t0 = time.time()
         run_dir = out / name / f"ep{ep:03d}"
         rec: dict = {"task": name, "episode": ep}
@@ -124,6 +130,10 @@ def main() -> int:
     ap.add_argument("--model", default=None, help="Bedrock model id (default: configs/bedrock.yaml)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--dev", action="store_true", help="development run (never counted)")
+    ap.add_argument("--perturb", default="none", choices=["none", "camera", "lighting", "table", "all"],
+                    help="environment change for robustness runs (visual only; never part of the public benchmark)")
+    ap.add_argument("--budget", type=float, default=None,
+                    help="stop starting episodes once this label's model cost reaches this many USD")
     a = ap.parse_args()
 
     dirty = git("status", "--porcelain", "--untracked-files=no")
@@ -134,7 +144,7 @@ def main() -> int:
     meta = {"dev": a.dev, "dooms_commit": git("rev-parse", "HEAD") + ("-dirty" if dirty else ""),
             "capx_commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=capx, capture_output=True, text=True).stdout.strip(),
             "model": a.model or yaml.safe_load((ROOT / "configs" / "bedrock.yaml").read_text())["default_model"],
-            "label": a.label}
+            "label": a.label, "perturb": a.perturb}
     out = _mk(ROOT / "runs" / "capgym_robosuite" / a.label)
     work = []
     for name in a.tasks:
