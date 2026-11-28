@@ -1,6 +1,6 @@
 # Plan: Dooms on the CaP-Gym robosuite suite
 
-Status: G1 passed (2026-11-28); next G2 (first model calls). Branch `feat/robosuite-benchmark`.
+Status: G2 done, code frozen at tag `bench-robosuite-v1` (2026-11-28); counted runs G4-G5 in progress. Branch `feat/robosuite-benchmark`.
 
 ## Goal
 
@@ -98,6 +98,32 @@ Fixes made:
 
 What remains is pointing precision: with 6 px noise (~8 mm at this camera) and no wrist camera to re-aim, stack fails
 on off-centre grasps and off-centre placements. Expect this to be the main factor in G2.
+
+## G2 result (2026-11-28): Claude smoke tests, dev episodes only ($6.16 in total)
+
+| Task | smoke 1 | smoke 2 | smoke 3 |
+|---|---|---|---|
+| cube_lifting | 3/3 | 3/3 | - |
+| cube_stack | 3/3 | 3/3 | - |
+| cube_restack | 0/3 | 0/3 | 2/3 |
+| nut_assembly | 0/3 | 0/3 | 0/3 |
+
+Generic fixes made between smoke runs (none task-specific; all 95 tests pass; adapter check after the last fix:
+lift 30/30, stack 27/30 without noise, 24/30 with 6 px noise):
+1. **Skill reuse inside one plan**: a skill created for one subtask and reused by name for another was rejected when
+   the library is off; three rejections ended the episode. Now allowed.
+2. **Cut-off answers**: long plans (restack) hit the parameter setter's 2000-token cap and arrived as an empty answer.
+   Cap raised to 4000; a cut-off answer is now reported as such.
+3. **Folded start pose**: CaP-X starts nut assembly folded up (out of the top camera's view) with a joint 0.18 rad from
+   its limit; task-space reaches from there reached nothing (0/6). Home stays CaP-X's pose (camera stays clear); if
+   home is within 0.3 rad of a joint limit, the first move goes to the Franka ready pose in joint space (5/6).
+4. **Step clock**: CaP-X's nut-assembly env adds 2 to its step counter per control step. The budget is now counted on
+   robosuite's own clock (its horizon = max_steps; Apple's runner also uses max_steps / control_freq).
+
+Remaining failures are the agents' own perception and planning: restack once misread which cube was on top; nut
+assembly aims at the nut's centre (the hole, so the 3D point lands on the table) or declares the task impossible
+("nut is 12-13 cm, too big for the gripper") instead of grasping the handle. Changing prompts for these would be
+tuning on the benchmark, so they are left as they are.
 
 ## Gates (stop and report at each)
 
