@@ -1,6 +1,6 @@
 # Plan: Dooms on the CaP-Gym robosuite suite
 
-Status: G2 done, code frozen at tag `bench-robosuite-v1` (2026-11-28); counted runs G4-G5 in progress. Branch `feat/robosuite-benchmark`.
+Status: counted run v1 done (G4); fixes made; code frozen at tag `bench-robosuite-v2` for counted run v2 (2026-11-28). Branch `feat/robosuite-benchmark`.
 
 ## Goal
 
@@ -124,6 +124,35 @@ Remaining failures are the agents' own perception and planning: restack once mis
 assembly aims at the nut's centre (the hole, so the 3D point lands on the table) or declares the task impossible
 ("nut is 12-13 cm, too big for the gripper") instead of grasping the handle. Changing prompts for these would be
 tuning on the benchmark, so they are left as they are.
+
+## Counted run v1 (tag `bench-robosuite-v1`, 40 episodes, $8.14)
+
+| Task | Solved | 95% CI | calls | $/ep | wall s |
+|---|---|---|---|---|---|
+| cube_lifting | 10/10 | 72-100% | 5.3 | 0.096 | 37 |
+| cube_stack | 9/10 | 60-98% | 7.1 | 0.150 | 60 |
+| cube_restack | 4/10 | 17-69% | 15.1 | 0.331 | 130 |
+| nut_assembly | 0/10 | 0-28% | 12.9 | 0.237 | 115 |
+| spill_wipe, two_arm_lift, two_arm_handover | not attempted | | | | |
+
+7-task mean 32.9% (AMP1: 100%). Results: `runs/capgym_robosuite/counted-v1/`.
+
+## Fixes after v1 (dev episodes only; tests 95/95, scripted trials 140/140)
+
+1. **Keypoints grounded per scene stage.** All keypoints were grounded once at plan start; in restack the red cube's
+   top is hidden under the green cube then, so the point landed on the seam and the robot later grasped the wrong
+   place (all 6 restack failures ended with green still on red). Keypoints first needed after a release are now
+   grounded when that stage begins, from a fresh look with the arm at home.
+2. **Regrounds resume at the failed stage** instead of re-running finished subtasks (it moved an already-moved cube
+   again).
+3. **Table-hit check in the Spotter**: a point meant to be on an object that lands on the bare table (through a hole
+   or gap) is re-asked once.
+4. **Grasp-part rules in the prompts (generic)**: an object too wide as a whole may be grasped by a narrower part
+   before a task is called infeasible; grasp points must be on solid material, never the centre of an opening.
+
+Dev check after the fixes: restack 4/5; nut assembly 0/5 but no more refusals. Nut assembly now fails for want of a
+capability, not a bug: inserting the nut needs the nut's hole (offset from the grasped handle) aligned with the peg and
+slid down; the controllers only track the grasped point of a held object. Planned as a separate feature.
 
 ## Gates (stop and report at each)
 
