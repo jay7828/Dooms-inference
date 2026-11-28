@@ -1,0 +1,119 @@
+# Plan: Dooms on the CaP-Gym robosuite suite
+
+Status: G1 passed (2026-11-28); next G2 (first model calls). Branch `feat/robosuite-benchmark`.
+
+## Goal
+
+Measure Dooms' success rate on the same robosuite tasks, scenes, seeds and success checks that Apple's AMP1 paper
+reports (arXiv 2611.09892, CaP-Gym robosuite: **100%** with Gemini 4 Argon), on this Mac, with an honest write-up.
+
+## The suite (CaP-X at commit `53e9966`, robosuite 1.5.1 fork, 100 trials per task)
+
+| Task | What it needs | Dooms today | In this plan |
+|---|---|---|---|
+| `cube_lifting` | grasp + lift | has it (grasp_from_above) | **Phase 1** |
+| `cube_stack` | stack one cube on another | has it (stack_cubes) | **Phase 1** |
+| `cube_restack` | unstack, then stack the other way | has the pieces | **Phase 1** |
+| `nut_assembly` | grasp a nut by its handle, drop it over a peg | yaw alignment exists, untested on this | **Phase 1** |
+| `spill_wipe` | wipe a spill: sweep with contact | no wiping motion | Phase 2 |
+| `two_arm_lift` | two arms lift a pot together | **single arm only** | Phase 3 (maybe) |
+| `two_arm_handover` | hand an object from one arm to the other | **single arm only** | Phase 3 (maybe) |
+
+Tasks we don't attempt are reported as **"not attempted"** (0%) in the 7-task average, never left out.
+
+## Rules: what we do
+
+1. **Use CaP-X's own environments unmodified** (`capx/envs/simulators/robosuite_*.py` at the pinned commit): same
+   scene generation, same seeding, same joint-position controller, and scored only by their `task_completed()`.
+2. **Instruction = CaP-X's goal sentence, verbatim** (e.g. "Gently place the red cube on top of the green cube and
+   then open the gripper."), not a rewritten one.
+3. **Vision only, and only the camera each CaP-X task provides** (one per task: `robot0_robotview`, `birdview` for
+   nut assembly, `agentview` for the two-arm tasks). No extra wrist camera, so Dooms' wrist re-grounding is off.
+4. **One generic scene description for every task**: robot base, table height, gripper width. Same text for all 7.
+5. **Skill library off** (`skill_library_dir: null`): zero-shot, like the paper's headline numbers.
+6. **Same model as our published results**: Claude Sonnet 4.5 on Bedrock (`AWS_PROFILE=bedrock`), temperature 0.
+7. **Develop on dev runs, report on 100 fresh runs per task.** CaP-X's robosuite reset ignores the seed (confirmed
+   in G0, and stated in Apple's runner), so every episode is a new random scene from the same generator, for us and
+   for AMP1 alike. We log each episode's initial scene state so any result can be audited. Episodes used for
+   development are never counted.
+8. **Freeze before counting**: tag the commit (`bench-robosuite-v1`); every result line stores the commit hash,
+   model ID and CaP-X commit.
+9. **Record per episode**: success, model calls, tokens, cost, wall time, sim time, failure reason, video for failures.
+10. **Report everything**: all 7 tasks, CI per task, protocol differences vs AMP1 stated next to any comparison.
+
+## Rules: what we don't do
+
+- Don't edit CaP-X, robosuite, or any success check. Any needed change goes in our adapter.
+- Don't use privileged state: no `get_object_pose`, no sim object positions, no oracle grounding, no scripted planner
+  in counted runs (the scripted planner is only for testing the adapter, on dev seeds).
+- Don't write per-task keypoints, hints or parameters. The agents name keypoints themselves (open vocabulary).
+- Don't re-run selected failed episodes, and don't drop "unlucky" seeds. A crash counts as a failure.
+- Don't change code between counted batches. If a fix is needed, re-tag and re-run the counted seeds.
+- Don't claim "beats AMP1": the protocol differs (they write code against CaP-X's API; we only borrow tasks and
+  checks). Say "same tasks, seeds and success checks".
+- Don't use faster or cheaper model tiers or swap models mid-run.
+
+## Engineering steps (and the fixes each needs)
+
+| # | Step | Known problem -> fix |
+|---|---|---|
+| 1 | Clone CaP-X at `53e9966` into `external/cap-x` (git-ignored) | Their install expects Linux + CUDA (`uv sync --frozen` pulls CUDA torch and SAM3). Fix: Python 3.10 venv with only what the robosuite family needs: their robosuite fork at `97292732`, mujoco 3.5.0, numpy, viser, plus Dooms. |
+| 2 | Render on macOS | CaP-X sets `MUJOCO_GL=egl` (Linux only) via `setdefault`. Fix: export `MUJOCO_GL=cgl` before import. |
+| 3 | Adapter `src/dooms/sim/capx_robosuite.py`: CaP-X low-level env -> our `SimEnv` + `RobotInterface` | Frames: robosuite world has the table at z~0.8 and the base off-origin; our agents assume base at origin, table z=0. Fix: adapter reports every pose and camera in a base-aligned frame with table top z=0. |
+| 4 | Robot state + control | Joint targets -> CaP-X `_current_joints` + `_step_once`; gripper width -> open fraction; TCP offset from `gripper0_right_eef`; control rate from robosuite (20 Hz, ours 50 Hz) -> read `control_dt` from the env. |
+| 5 | Cameras | robosuite depth is normalised -> `get_real_depth_map`; intrinsics/extrinsics from `robosuite.utils.camera_utils`, converted to our OpenGL camera convention. Use 512x512 like CaP-X. Wrist camera = `robot0_eye_in_hand`. |
+| 6 | Force sensing | Check robosuite's wrist force sensor; if unusable, `force_sensor=False` (we already support that for SO-101). |
+| 7 | Decouple `Pipeline` from `MuJoCoEnv` | It calls `gt_keypoint`, `visible_keypoint`, `object_pos` for metrics/predicates. Fix: make these optional; success comes from CaP-X `task_completed()`; grounding-error metric skipped. |
+| 8 | Episode budget | Use CaP-X's step budget per task (`max_steps`) so we get no extra time. |
+| 9 | Runner `scripts/run_capgym_robosuite.py` | Tasks x seeds, resumable JSONL, parallel workers, summary in CaP-Gym form (mean over tasks) + our cost/latency columns. |
+| 10 | Prompt caching on Bedrock (before freezing) | Cuts the bill ~20-40%; must not change answers (temperature 0, same prompts). |
+
+## G0 result (2026-11-28)
+
+All 7 envs load, reset, render RGB + depth and answer `task_completed()` on macOS (M-series, `MUJOCO_GL=cgl`) with
+CaP-X `53e9966`, its robosuite fork `97292732` (1.5.1) and mujoco 3.5.0 in a Python 3.10 venv
+(`external/venv-robosuite`). Check: `scripts/capgym/check_envs.py`. Findings: same seed gives a different scene; one
+camera per task; control at 20 Hz; in `cube_restack` the green cube starts on top of the red one.
+
+## G1 result (2026-11-28)
+
+Adapter: `src/dooms/sim/capx_robosuite.py`. Check: `scripts/capgym/adapter_check.py` (scripted reference plan, true
+keypoints projected into the CaP-X camera + pixel noise, lifted back to 3D by the real vision code; dev only).
+
+| Check (20 dev episodes each) | First run | After fixes |
+|---|---|---|
+| cube_lifting, 6 px noise | 17/20 | 19/20 |
+| cube_stack, no noise | 5/15 | 18/20 |
+| cube_stack, 6 px noise | 3/20 | 12/20 |
+
+Fixes made:
+1. **Face edge direction was never found** (`perception/keypoints.py`): the top-face window was a fixed 33 px; at
+   CaP-X's 512 px camera a 4 cm cube is wider than that, so grasps came in at random yaw (often across the diagonal).
+   Now, if the 16 px window fails, it retries with a window of fixed physical size (~4.5 cm half-width). Generic
+   (not benchmark-specific); our own scripted trials are unchanged (60/60 on franka stack, franka cube-in-box,
+   SO-101 stack) and all 95 tests pass.
+2. **robosuite's wrist force sensor ignores contacts** (unchanged at ~4 N while the fingers press the table with
+   ~400 N), so guarded "lower until contact" moves never stopped. The adapter now reports the contact wrench on the
+   gripper (ideal F/T sensor). Protocol note for the write-up: Dooms gets a wrist force signal; AMP1's harness has none.
+
+What remains is pointing precision: with 6 px noise (~8 mm at this camera) and no wrist camera to re-aim, stack fails
+on off-centre grasps and off-centre placements. Expect this to be the main factor in G2.
+
+## Gates (stop and report at each)
+
+| Gate | What | Seeds | Cost | Pass condition |
+|---|---|---|---|---|
+| G0 | CaP-X envs reset, render, score on the Mac | - | $0 | all 7 envs load; `task_completed()` works |
+| G1 | Adapter check with the scripted planner (no model) | dev | $0 | lift + stack solved on most dev seeds |
+| G2 | Smoke test with Claude, Phase 1 tasks | 4 tasks x 3 dev seeds | ~$2 | no crashes; failures understood |
+| G3 | Fix, then freeze (tag) | - | $0 | tests pass, `bench-robosuite-v1` tagged |
+| G4 | Counted run, first slice | 4 tasks x seeds 0-9 | ~$5-8 | report numbers |
+| G5 | Counted run, rest | 4 tasks x seeds 10-99 | ~$50-75 | report numbers |
+
+Phase 1 total: 400 counted episodes, about **$55-85**, about 2-3 h with 4-6 workers.
+Phases 2-3 are planned only after G5.
+
+## Output
+
+`docs/benchmarks/robosuite-results.md`: table per task (n, solved, 95% CI, calls, cost, time), the 7-task mean with
+"not attempted" rows, protocol differences vs AMP1, and the commit/model/CaP-X versions.
