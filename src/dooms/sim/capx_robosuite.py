@@ -9,8 +9,8 @@ CaP-X builds the scene, seeds it, steps robosuite's joint-position controller an
 * Control. One `step()` is one robosuite step (control_freq, 20 Hz). Joint targets go to CaP-X's absolute
   joint-position controller. robosuite's Panda gripper only takes open / close / hold, so a commanded opening width is
   tracked by choosing that direction each step.
-* Budget. CaP-X gives each task `max_steps` robosuite steps (robosuite's horizon). Stepping past it raises
-  `StepBudgetExhausted`; the episode is then judged as it stands.
+* Budget. CaP-X gives each task `max_steps` robosuite steps (robosuite's horizon), counted on robosuite's own clock.
+  Stepping past it raises `StepBudgetExhausted`; the episode is then judged as it stands.
 * Cameras. Only the camera the CaP-X task itself provides (`render_camera_names[0]`). There is no wrist camera.
 * Wrist force. robosuite's own F/T sensor does not register contacts in this model, so the wrench is computed as an
   ideal F/T sensor would see it: the sum of contact forces between the gripper (and what it holds) and the world.
@@ -139,11 +139,11 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         finally:
             os.chdir(cwd)
         self._bind()
-        # CaP-X's own reset may already spend steps (nut assembly settles for 100-200); they count against the budget
-        # exactly as in CaP-X, for every agent alike. Anything beyond that would mean the counter is not per episode.
-        self.steps_at_reset = self.capx._sim_step_count
+        # CaP-X's own reset may already spend control steps (nut assembly settles for 100); they count against the
+        # budget for every agent alike. Anything beyond that would mean the clock is not per episode.
+        self.steps_at_reset = self.steps
         if self.steps_at_reset > 300:
-            raise RuntimeError(f"CaP-X reset left the step counter at {self.steps_at_reset}")
+            raise RuntimeError(f"CaP-X reset left robosuite's clock at {self.steps_at_reset} steps")
         self.capx._set_gripper(1.0)
         self._width_cmd = self.max_width
         self.q_home = self.d.qpos[self._qadr].copy()     # CaP-X's start pose: keeps the arm out of its camera's view
@@ -210,7 +210,7 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
                           tcp_pos=self.to_frame(d.site_xpos[self._grip]),
                           tcp_rot=self.rot_to_frame(d.xmat[self._hand].reshape(3, 3)),   # z out of the gripper, y = finger axis
                           gripper_width=self._gripper_width(), wrench=wrench,
-                          t=self.capx._sim_step_count * self.control_dt)
+                          t=self.steps * self.control_dt)
 
     def jacobian(self, point: np.ndarray):
         jp = np.zeros((3, self.m.nv))
@@ -229,7 +229,7 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         self._width_cmd = float(np.clip(width, 0.0, self.max_width))
 
     def step(self) -> None:
-        if self.capx._sim_step_count >= self.max_steps:
+        if self.steps >= self.max_steps:
             raise StepBudgetExhausted(f"CaP-X step budget of {self.max_steps} steps used up")
         w = self._gripper_width()
         if w > self._width_cmd + WIDTH_TOL:
@@ -239,10 +239,16 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         else:
             self.capx._set_gripper(0.5)      # robosuite: action 0 = hold the current finger target
         self.capx._step_once()
-        if self.record and self.capx._sim_step_count % 2 == 0:
+        if self.record and self.steps % 2 == 0:
             r = self._renderer(320, 320)
             r.update_scene(self.d, camera=self.camera_name)
             self.frames.append(r.render().copy())
+
+    @property
+    def steps(self) -> int:
+        """Control steps this episode on robosuite's own clock (its horizon = CaP-X max_steps; episode length =
+        max_steps / control_freq). CaP-X's `_sim_step_count` is not used: the nut-assembly env adds 2 per step."""
+        return int(self.capx.robosuite_env.timestep)
 
     def task_completed(self) -> bool:
         """CaP-X's own success check."""

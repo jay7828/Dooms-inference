@@ -74,7 +74,7 @@ def run_task(args) -> None:
             rec["success"] = env.task_completed()                    # CaP-X's judgement, nothing else
         except Exception as e:  # noqa: BLE001
             rec["success"], rec["judge_error"] = False, f"{type(e).__name__}: {e}"[:200]
-        rec |= {"steps": env.capx._sim_step_count, "max_steps": spec["max_steps"], "wall_s": round(time.time() - t0, 1),
+        rec |= {"steps": env.steps, "max_steps": spec["max_steps"], "wall_s": round(time.time() - t0, 1),
                 **meta}
         with open(out / f"{name}.jsonl", "a") as f:
             f.write(json.dumps(rec, default=float) + "\n")

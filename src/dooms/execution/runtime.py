@@ -64,13 +64,14 @@ class Runtime:
         self.hold(0.3)
 
     def _leave_home(self) -> None:
-        """A robot whose home pose is far from its working posture (e.g. folded out of a camera's view) first moves to
-        that posture in joint space: task-space reaches from a folded pose run into joint limits. Only from home."""
+        """A robot whose home pose sits against a joint limit (e.g. folded out of a camera's view) first moves to its
+        working posture in joint space: task-space reaches starting at a joint limit get stuck. Only from home."""
         q_post = getattr(self.robot, "q_posture", None)
         if q_post is None:
             return
         q = self.robot.state().q
-        if np.linalg.norm(q - self.q_home) < 0.05 and np.linalg.norm(q - q_post) > 1.0:
+        lo, hi = self.robot.joint_limits()
+        if np.linalg.norm(q - self.q_home) < 0.05 and float(np.min(np.minimum(q - lo, hi - q))) < 0.3:
             self._joint_move(q_post)
 
     def _lift_clear(self, below: float = 0.06, by: float = 0.04, seconds: float = 1.5) -> None:

@@ -88,7 +88,7 @@ def run_episode(env: CapxRobosuiteEnv, cfg: dict, task, pair, subtasks, seed: in
     ok = env.task_completed()
     if not ok and env.frames:
         imageio.mimsave(out / f"fail_{task.name}_{seed}.mp4", env.frames, fps=10, macro_block_size=1)
-    return {"task": task.name, "seed": seed, "success": ok, "reason": reason, "steps": env.capx._sim_step_count,
+    return {"task": task.name, "seed": seed, "success": ok, "reason": reason, "steps": env.steps,
             "grounding_err_mm": err}
 
 
