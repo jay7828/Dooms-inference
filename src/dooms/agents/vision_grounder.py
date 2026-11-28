@@ -26,6 +26,7 @@ class VisionGrounder(Agent):
         super().__init__(llm, bedrock_cfg)
         self.refine_iters = refine_iters
         self.last_pixels: dict[str, tuple[float, float]] = {}
+        self.table_repoints = 0        # points re-asked because they landed on the bare table
 
     # -- pointing ---------------------------------------------------------------------------
     def _point(self, image: np.ndarray, reqs: list[KeypointRequest], grid: int, label: str,
@@ -47,7 +48,7 @@ class VisionGrounder(Agent):
         out = self.call([text, Image(encode_png(draw_grid(image, grid)))], validate=check, label=label)
         return {q.name: (q.u, q.v, q.visible) for q in out.points}
 
-    def _zoom_refine(self, obs: RGBDObservation, req: KeypointRequest, u: float, v: float):
+    def _zoom_refine(self, obs: RGBDObservation, req: KeypointRequest, u: float, v: float, note: str = ""):
         h, w = obs.rgb.shape[:2]
         x0 = int(np.clip(round(u) - CROP // 2, 0, w - CROP))
         y0 = int(np.clip(round(v) - CROP // 2, 0, h - CROP))
@@ -55,7 +56,7 @@ class VisionGrounder(Agent):
         import cv2
         big = cv2.resize(crop, (CROP * ZOOM, CROP * ZOOM), interpolation=cv2.INTER_CUBIC)
         pts = self._point(big, [req], grid=ZOOM * 12, label=f"refine:{req.name}",
-                          extra=" This is a zoomed crop of the scene; the feature should be near the middle.")
+                          extra=" This is a zoomed crop of the scene; the feature should be near the middle." + note)
         zu, zv, vis = pts[req.name]
         return x0 + zu / ZOOM, y0 + zv / ZOOM
 
@@ -70,12 +71,30 @@ class VisionGrounder(Agent):
             u, v, visible = coarse[r.name]
             for _ in range(self.refine_iters):
                 u, v = self._zoom_refine(obs, r, u, v)
-            self.last_pixels[r.name] = (u, v)
             try:
-                out[r.name] = lift_pixel(obs, r.name, u, v)
+                kp = lift_pixel(obs, r.name, u, v)
+                if obs.depth is not None and kp.pos[2] < TABLE_Z and not _about_table(r):
+                    # a point meant to be ON an object landed on the bare table: it went through a hole or gap,
+                    # or missed the object. Ask once more, saying so; keep the second answer either way.
+                    u, v = self._zoom_refine(obs, r, u, v, note=(
+                        " Your previous point was at the middle of this crop and it hit the BARE TABLE (through a hole "
+                        "or gap, or beside the object), not the object. Point at solid material of the object itself."))
+                    kp = lift_pixel(obs, r.name, u, v)
+                    self.table_repoints += 1
             except ValueError as e:
                 raise GroundingError(f"{r.name}: {e}") from e
+            self.last_pixels[r.name] = (u, v)
+            out[r.name] = kp
         return out
+
+
+TABLE_Z = 0.006          # a lifted point below this height (m) is on the table surface
+
+
+def _about_table(r: KeypointRequest) -> bool:
+    """Requests that legitimately point at the table (free spots, push starts, places to put things)."""
+    text = f"{r.name} {r.description}".lower()
+    return any(w in text for w in ("table", "floor", "free spot", "empty spot", "bare", "spot"))
 
 
 class OracleGrounder:

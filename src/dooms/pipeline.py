@@ -19,7 +19,7 @@ from .bench.success_checks import evaluate
 from .execution.compiler import compile_subtask
 from .execution.runtime import Runtime
 from .llm.base import LLMClient, Usage
-from .controllers.library import keypoint_of
+from .controllers.library import keypoint_of, referenced_keypoints
 from .llm.schemas import Decomposition, KeypointRequest, Subtask
 from .advisor import make_advisor
 from .monitor import Monitor
@@ -107,6 +107,7 @@ class Pipeline:
             library = SkillLibrary(Path(lib_dir) if Path(lib_dir).is_absolute() else DATA_DIR / lib_dir)
         self.library = library
         self._infos: list[dict] = []
+        self._stage_start = 0          # recipe index where the current scene stage began (resume point for regrounds)
         self._plan_params = None
         self._final_ok: dict[int, bool] = {}
         for a in (self.decomposer, self.skillgen, self.paramset, self.grounder):
@@ -145,13 +146,40 @@ class Pipeline:
         self._plan_params = params
         return dec, recipes, params
 
-    def _ground_plan(self, recipes, tag: str) -> None:
-        """Ground every object keypoint the plan needs, once, from a clean image of the scene."""
+    @staticmethod
+    def _stages(recipes) -> list[int]:
+        """Scene stage of each subtask: a release (Gripper open) may change the scene, so the subtasks after it are in
+        a new stage. Keypoints first needed in a later stage are grounded when that stage begins, from a fresh look:
+        at plan start they may be hidden (e.g. the top of a cube under another cube)."""
+        out, s = [], 0
+        for r in recipes.recipes:
+            out.append(s)
+            if any(c.type == "Gripper" and c.action == "open" for c in r.controllers):
+                s += 1
+        return out
+
+    def _stage_keypoints(self, recipes, start: int) -> list[str]:
+        """Object keypoints first referenced by the subtasks of the stage that begins at recipe index `start`
+        (or used there and needed again later)."""
+        stages = self._stages(recipes)
+        names: list[str] = []
+        for i in range(start, len(recipes.recipes)):
+            if stages[i] != stages[start]:
+                break
+            for k in referenced_keypoints(recipes.recipes[i].controllers):
+                if k not in names:
+                    names.append(k)
+        return names
+
+    def _ground_plan(self, recipes, tag: str, names: list[str] | None = None) -> None:
+        """Ground object keypoints the plan needs (all of them, or `names`) that are not known yet, from a clean image
+        of the scene."""
         need: dict[str, KeypointRequest] = {}
         for r in recipes.recipes:
             for k in r.keypoints:
                 need.setdefault(k.name, k)
-        todo = [need[n] for n in self.store.missing(need)]
+        wanted = [n for n in need if names is None or n in names]
+        todo = [need[n] for n in self.store.missing(wanted)]
         if not todo:
             return
         obs = self.env.render("scene")
@@ -299,28 +327,43 @@ class Pipeline:
                     return describe(res, k, nearby)
         return None
 
-    def _execute_plan(self, dec, recipes, params, tag: str, check_obstacles: bool = False) -> str | None:
-        """Run all subtasks; return a failure description or None."""
+    def _execute_plan(self, dec, recipes, params, tag: str, check_obstacles: bool = False, start: int = 0) -> str | None:
+        """Run the subtasks from index `start` on; return a failure description or None. Keypoints are grounded per
+        scene stage (see `_stages`): those of the first stage now, later ones when their stage begins."""
         pc = self.cfg["pipeline"]
         names = {s.id: s.name for s in dec.subtasks}
-        self._final_ok = {}
+        stages = self._stages(recipes)
+        if start == 0:
+            self._final_ok = {}
+        self._stage_start = start
         self.monitor.reset()
         self.monitor.expect_grasp = not dec.clears_obstacle
         self.store.clear()
         try:
-            self._ground_plan(recipes, tag)
+            self._ground_plan(recipes, tag, self._stage_keypoints(recipes, start))
         except (GroundingError, AgentError) as e:
             return f"grounding failed: {e}"
         if check_obstacles and self.cfg["pipeline"].get("obstacle_check", True):
             blocked = self._check_geometry(recipes, params) or self._check_obstacles(recipes, params)
             if blocked:
                 return "OBSTACLE: " + blocked
-        self.res.subtasks_total += len(dec.subtasks)
-        for recipe in recipes.recipes:
+        self.res.subtasks_total += len(dec.subtasks) - start
+        for i in range(start, len(recipes.recipes)):
+            recipe = recipes.recipes[i]
+            if i > start and stages[i] != stages[i - 1]:      # a release may have changed the scene: look again
+                self._stage_start = i
+                todo = [k for k in self._stage_keypoints(recipes, i) if k not in self.store.kps]
+                if todo:
+                    self.emit({"type": "status", "text": f"looking again for {', '.join(todo)}"})
+                    self.runtime.go_home()
+                    try:
+                        self._ground_plan(recipes, f"{tag}s{stages[i]}", todo)
+                    except (GroundingError, AgentError) as e:
+                        return f"grounding failed: {e}"
             sid, name = recipe.subtask_id, names[recipe.subtask_id]
             values = ParameterSetter.values_for(params, sid)
             script = compile_subtask(recipe, name, values)
-            req_names = [k.name for k in recipe.keypoints]
+            req_names = [k.name for k in recipe.keypoints if k.name in self.store.kps]
             for attempt in range(1 + pc["max_subtask_retries"]):
                 if self.env.state().t - self._t_start > MAX_EPISODE_SIM_SECONDS:
                     return "episode time budget exhausted"
@@ -380,11 +423,12 @@ class Pipeline:
                 dec, recipes, params = self._plan(failure)
                 self._save(f"plan_{plan_no}.json", {"subtasks": dec.model_dump(), "recipes": recipes.model_dump(),
                                                     "params": params.model_dump(), "failure_context": failure})
-                tries, action = 0, "replan"
+                tries, action, start = 0, "replan", 0
                 while True:
                     failure = self._execute_plan(
                         dec, recipes, params, tag=f"p{plan_no}" + (f"r{tries}" if tries else ""),
-                        check_obstacles=(not dec.clears_obstacle) and obstacle_rounds < pc.get("max_obstacle_rounds", 2))
+                        check_obstacles=(not dec.clears_obstacle) and obstacle_rounds < pc.get("max_obstacle_rounds", 2),
+                        start=start)
                     if failure is None or failure.startswith("OBSTACLE:") or "time budget" in failure:
                         break
                     action = self.advisor.recovery(
@@ -393,6 +437,8 @@ class Pipeline:
                     if action != "reground":
                         break
                     # targeted feedback: the plan is probably fine, the perception was not -> home, look again, re-run
+                    # from the start of the scene stage that failed (earlier stages are done: their objects have moved)
+                    start = self._stage_start
                     tries += 1
                     res.regrounds += 1
                     self.emit({"type": "status", "text": f"{failure} - returning home to look again (attempt {tries + 1})"})

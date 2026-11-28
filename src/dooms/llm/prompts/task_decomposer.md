@@ -7,6 +7,9 @@ bottle standing or lying on its side? is anything already in the box, blocking, 
 The robot only has a parallel-jaw gripper that works top-down. Plan around the state you actually see. If the task
 really cannot be done with it (e.g. an object lying down is longer than the box is wide and the task needs it
 inside), set feasible=false and explain in `reason` instead of producing a plan that cannot work.
+Before deciding that, consider every graspable PART: an object too wide for the gripper as a whole can usually be
+grasped by a narrower part (a handle, a rim, an edge, a wall), and a flat object resting flat on the table is in
+its normal pose, not fallen. Only set feasible=false when no part of the object fits the gripper.
 
 Then convert the instruction into an ORDERED list of subtasks that expose the temporal and semantic
 structure of the behaviour. Do not mention controllers, coordinates or numbers.
