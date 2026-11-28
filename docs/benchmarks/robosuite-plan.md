@@ -168,6 +168,20 @@ a release, and approach subtasks usually open the gripper first, so a plain pick
 between approaching and grasping. Fix: only an open that releases something grasped earlier starts a new stage (unit
 tests in `tests/test_scene_stages.py`). Dev check after the fix: stack 5/5 at ~6 calls, restack 3/5.
 
+## Counted run v3 (tag `bench-robosuite-v3`, 40 episodes, $7.51)
+
+| Task | v1 | v2 | v3 | 95% CI (v3) | calls | $/ep | wall s |
+|---|---|---|---|---|---|---|---|
+| cube_lifting | 10/10 | 9/10 | 10/10 | 72-100% | 5.0 | 0.088 | 29 |
+| cube_stack | 9/10 | 6/10 | 10/10 | 72-100% | 9.3 | 0.197 | 66 |
+| cube_restack | 4/10 | 7/10 | 6/10 | 31-83% | 8.4 | 0.206 | 70 |
+| nut_assembly | 0/10 | 0/10 | 1/10 | 2-40% | 14.2 | 0.260 | 94 |
+| 7-task mean | 32.9% | 31.4% | 38.6% | | | | |
+
+Not attempted (count as 0): spill_wipe, two_arm_lift, two_arm_handover. AMP1 (Gemini 4 Argon): 100%.
+Remaining failures: restack 3x plan finished but not stacked, 1x wrongly infeasible; nut assembly 6x out of budget,
+3x plan finished (released above the peg). Results: `runs/capgym_robosuite/counted-v3/`.
+
 ## Gates (stop and report at each)
 
 | Gate | What | Seeds | Cost | Pass condition |
