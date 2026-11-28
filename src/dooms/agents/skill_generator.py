@@ -4,7 +4,7 @@ import re
 
 from ..controllers.library import controller_doc, keypoints_in, referenced_keypoints
 from ..llm.schemas import Decomposition, KeypointRequest, ParamSpec, SkillPlan, SkillRecipe, SkillRecipes
-from ..skills import NAME_RE, SkillLibrary, instantiate
+from ..skills import NAME_RE, Skill, SkillLibrary, generalize, instantiate
 from .base import Agent
 
 EEF_VECTORS = {"eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis", "world_x", "world_y", "world_z"}
@@ -42,11 +42,18 @@ class SkillGenerator(Agent):
         recipes, infos = [], []
         # a keypoint defined in ANY choice is valid for the whole plan (the agent often defines it once)
         plan_defined = {k.name: k for c in plan.choices for k in c.keypoints if k.name not in vocab}
+        # a skill CREATED in one choice may be reused by name in another choice of the same plan
+        # (e.g. "approach_from_above" for two different cubes), with or without a stored library
+        plan_skills = {c.skill_name: Skill(name=c.skill_name, description=c.description, roles=sorted(c.role_bindings),
+                                           controllers=generalize(c.recipe.controllers, c.role_bindings),
+                                           params=[p.model_copy() for p in c.recipe.params])
+                       for c in plan.choices if c.recipe is not None}
         for ch in plan.choices:
             sid = ch.subtask_id
             defined = list(plan_defined.values())
-            if ch.recipe is None:                                     # ---- reuse a stored skill
+            if ch.recipe is None:                                     # ---- reuse a stored skill (or one made in this plan)
                 sk = library.get(ch.skill_name) if library is not None else None
+                sk = sk or plan_skills.get(ch.skill_name)
                 if sk is None:
                     raise ValueError(f"subtask {sid}: '{ch.skill_name}' is not a stored skill "
                                      f"({library.names() if library else 'library disabled'}). Reuse one of those, or CREATE "
@@ -72,7 +79,8 @@ class SkillGenerator(Agent):
                     raise ValueError(f"subtask {sid}: put every object keypoint used by the new skill into role_bindings "
                                      f"(role name -> keypoint); missing: {unbound}")
             recipes.append(recipe)
-            infos.append({"subtask_id": sid, "skill_name": ch.skill_name, "reused": ch.recipe is None,
+            from_library = ch.recipe is None and library is not None and library.get(ch.skill_name) is not None
+            infos.append({"subtask_id": sid, "skill_name": ch.skill_name, "reused": from_library,
                           "role_bindings": dict(ch.role_bindings), "description": ch.description})
         out = SkillRecipes(recipes=recipes)
         cls._check(out, subtasks, vocab, allow_force)

@@ -50,6 +50,8 @@ def run_episode(env: CapxRobosuiteEnv, cfg: dict, task, pair, subtasks, seed: in
     env.reset(seed)
     env.record = True
     dec, recipes, params = reference_plan(task, pair=pair, profile=env.profile)
+    runtime = Runtime(env, cfg, env.q_home)
+    runtime.go_home()                       # as the benchmark runner does: ready pose first, then look
     obs = env.render("scene")
     store = KeypointStore()
     err = {}
@@ -60,7 +62,6 @@ def run_episode(env: CapxRobosuiteEnv, cfg: dict, task, pair, subtasks, seed: in
         kp = lift_pixel(obs, name, u, v)
         store.update({name: kp})
         err[name] = round(float(np.linalg.norm(kp.pos - gt)) * 1000, 1)
-    runtime = Runtime(env, cfg, env.q_home)
     monitor = Monitor(env.profile.grasp_min_width)
 
     def stage_done(stage):

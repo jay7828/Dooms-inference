@@ -45,6 +45,10 @@ HAND_BODY = "robot0_right_hand"
 GRIP_SITE = "gripper0_right_grip_site"
 FT_SITE = "gripper0_right_ft_frame"
 WIDTH_TOL = 0.002                       # gripper width tracking dead band (m)
+# Posture reference for reaches: the standard Franka ready pose (Dooms' own Panda keyframe), for every task. Home stays
+# CaP-X's start pose (chosen to keep the arm out of the task camera's view), but some tasks start folded up (nut
+# assembly: q2=-1.59, q4=-2.65) and pulling the arm's redundancy toward that pose stalls reaches.
+READY_Q = np.array([0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853])
 
 # The robosuite Panda: same arm and gripper as Dooms' Franka profile, no scene vocabulary of its own.
 CAPX_FRANKA = replace(FRANKA, scenes=(), pipeline={"wrist_refine": False})
@@ -135,9 +139,15 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         finally:
             os.chdir(cwd)
         self._bind()
+        # CaP-X's own reset may already spend steps (nut assembly settles for 100-200); they count against the budget
+        # exactly as in CaP-X, for every agent alike. Anything beyond that would mean the counter is not per episode.
+        self.steps_at_reset = self.capx._sim_step_count
+        if self.steps_at_reset > 300:
+            raise RuntimeError(f"CaP-X reset left the step counter at {self.steps_at_reset}")
         self.capx._set_gripper(1.0)
         self._width_cmd = self.max_width
-        self.q_home = self.d.qpos[self._qadr].copy()
+        self.q_home = self.d.qpos[self._qadr].copy()     # CaP-X's start pose: keeps the arm out of its camera's view
+        self.q_posture = READY_Q.copy()                    # ... but reaches are shaped toward the ready pose
         self.initial_qpos = self.d.qpos.copy()
         self.frames.clear()
         self.push_hint = {}

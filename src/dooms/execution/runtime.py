@@ -50,14 +50,28 @@ class Runtime:
         """Recovery motion: open the gripper and return to the home posture (clears the camera's view)."""
         self._lift_clear()
         self.robot.set_gripper(self.robot.max_width)
+        self._joint_move(self.q_home, seconds)
+
+    def _joint_move(self, q_target: np.ndarray, seconds: float = 2.5) -> None:
+        """Smooth joint-space move to a posture."""
         q0 = self.robot.state().q.copy()
         n = int(seconds / self.dt)
         for i in range(1, n + 1):
             a = i / n
-            self.robot.set_joint_targets(q0 + (self.q_home - q0) * (a * a * (3 - 2 * a)))
+            self.robot.set_joint_targets(q0 + (q_target - q0) * (a * a * (3 - 2 * a)))
             self.robot.step()
         self._q_des = None
         self.hold(0.3)
+
+    def _leave_home(self) -> None:
+        """A robot whose home pose is far from its working posture (e.g. folded out of a camera's view) first moves to
+        that posture in joint space: task-space reaches from a folded pose run into joint limits. Only from home."""
+        q_post = getattr(self.robot, "q_posture", None)
+        if q_post is None:
+            return
+        q = self.robot.state().q
+        if np.linalg.norm(q - self.q_home) < 0.05 and np.linalg.norm(q - q_post) > 1.0:
+            self._joint_move(q_post)
 
     def _lift_clear(self, below: float = 0.06, by: float = 0.04, seconds: float = 1.5) -> None:
         """A gripper resting low (on the table, beside an object) first rises straight up: swinging home through
@@ -83,7 +97,11 @@ class Runtime:
             self._q_des = s.q.copy()
         c = self.cfg["execution"]
         if levels:
-            dq = solve_stack(levels, self.robot.n_joints, c["damping"], q_post_err=self.q_home - s.q)
+            # redundancy is pulled toward the home posture, or toward the robot's own posture reference if it has one
+            # (an arm whose start pose is folded out of the camera's view should not be pulled back into it)
+            q_post = getattr(self.robot, "q_posture", None)
+            q_post = self.q_home if q_post is None else q_post
+            dq = solve_stack(levels, self.robot.n_joints, c["damping"], q_post_err=q_post - s.q)
         else:  # nothing to track (e.g. gripper-only stage): hold the pose
             dq = np.zeros(self.robot.n_joints)
         # integrate the target, but never let it run far ahead of the measured joints
@@ -93,6 +111,7 @@ class Runtime:
     def run_subtask(self, script: SubtaskScript, keypoints, on_stage_done=None) -> SubtaskResult:
         """`keypoints`: dict, or a callable returning the current keypoint snapshot (re-read at every stage)."""
         self._q_des = None
+        self._leave_home()
         c = self.cfg["execution"]
         t0 = self.robot.state().t
         stages_done = 0

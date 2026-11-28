@@ -1,0 +1,154 @@
+#!/usr/bin/env python
+"""Run Dooms (Claude on Bedrock) on the CaP-Gym robosuite suite. CaP-X's task_completed() is the only judge.
+
+    AWS_PROFILE=bedrock MUJOCO_GL=cgl external/venv-robosuite/bin/python scripts/capgym/run_robosuite.py \
+        --tasks cube_lifting cube_stack --episodes 3 --label g2-smoke --dev
+
+Every episode is a fresh random CaP-X scene (robosuite ignores the seed); its initial state is saved for audit.
+Results append to runs/capgym_robosuite/<label>/<task>.jsonl (resumable: finished episode indices are skipped).
+
+--dev marks development runs. Without it (a counted run) the git tree must be clean, and the commit is recorded.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import multiprocessing as mp
+import subprocess
+import sys
+import time
+import traceback
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+PHASE1 = ["cube_lifting", "cube_stack", "cube_restack", "nut_assembly"]
+
+
+def git(*args) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return 0.0, 1.0
+    p, d = k / n, 1 + z * z / n
+    c, h = (p + z * z / (2 * n)) / d, z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return max(0.0, c - h), min(1.0, c + h)
+
+
+def run_task(args) -> None:
+    name, episodes, a, meta = args
+    from dooms.config import deep_update, load_config
+    from dooms.llm.factory import make_llm
+    from dooms.pipeline import Pipeline
+    from dooms.sim.capx_robosuite import CapxRobosuiteEnv, make_task
+
+    spec = yaml.safe_load((ROOT / "configs" / "capgym" / "robosuite.yaml").read_text())["tasks"][name]
+    out = ROOT / "runs" / "capgym_robosuite" / a.label
+    task = make_task(name, spec["instruction"])                      # official instruction, no keypoint hints
+    cfg = deep_update(load_config(), {"sim": {"control_hz": spec["control_freq"]},
+                                      "pipeline": {"wrist_refine": False, "skill_library_dir": None,
+                                                   "record_video": True}})
+    env = CapxRobosuiteEnv(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"])
+    for ep in episodes:
+        t0 = time.time()
+        run_dir = out / name / f"ep{ep:03d}"
+        rec: dict = {"task": name, "episode": ep}
+        try:
+            env.reset(ep)
+            np.save(_mk(run_dir) / "initial_qpos.npy", env.initial_qpos)      # audit: the scene this episode got
+            llm = make_llm("bedrock", cfg, task, env, a.model)
+            res = Pipeline(env, llm, cfg, task, run_dir=run_dir).run(ep, reset=False)
+            rec |= {k: v for k, v in asdict(res).items() if k not in ("subtask_log", "advisor_log", "predicates")}
+            rec["dooms_error"] = res.error
+        except Exception as e:  # noqa: BLE001  a crash is a failure, with the reason kept
+            rec["dooms_error"] = f"{type(e).__name__}: {e}"[:300]
+            (_mk(run_dir) / "runner_traceback.txt").write_text(traceback.format_exc())
+        try:
+            rec["success"] = env.task_completed()                    # CaP-X's judgement, nothing else
+        except Exception as e:  # noqa: BLE001
+            rec["success"], rec["judge_error"] = False, f"{type(e).__name__}: {e}"[:200]
+        rec |= {"steps": env.capx._sim_step_count, "max_steps": spec["max_steps"], "wall_s": round(time.time() - t0, 1),
+                **meta}
+        with open(out / f"{name}.jsonl", "a") as f:
+            f.write(json.dumps(rec, default=float) + "\n")
+        print(f"{name:<14} ep{ep:03d} {'OK  ' if rec['success'] else 'FAIL'} {rec['wall_s']:>6}s "
+              f"calls={rec.get('llm_calls', '?')} ${rec.get('cost_usd', 0):.3f} {str(rec.get('dooms_error', ''))[:90]}",
+              flush=True)
+    env.close()
+
+
+def _mk(p: Path) -> Path:
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def summarise(label: str) -> str:
+    out = ROOT / "runs" / "capgym_robosuite" / label
+    spec = yaml.safe_load((ROOT / "configs" / "capgym" / "robosuite.yaml").read_text())["tasks"]
+    lines = ["| task | n | solved | rate | 95% CI | calls | $/ep | wall s | steps |", "|---|---|---|---|---|---|---|---|---|"]
+    rates, total_cost = [], 0.0
+    for name in spec:
+        f = out / f"{name}.jsonl"
+        rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.exists() else []
+        if not rows:
+            lines.append(f"| {name} | 0 | - | not attempted | | | | | |")
+            rates.append(0.0)
+            continue
+        n, k = len(rows), sum(bool(r["success"]) for r in rows)
+        lo, hi = wilson(k, n)
+        mean = lambda key: sum(float(r.get(key) or 0) for r in rows) / n
+        total_cost += sum(float(r.get("cost_usd") or 0) for r in rows)
+        rates.append(k / n)
+        lines.append(f"| {name} | {n} | {k} | {k / n:.1%} | {lo:.0%}-{hi:.0%} | {mean('llm_calls'):.1f} | "
+                     f"{mean('cost_usd'):.3f} | {mean('wall_s'):.0f} | {mean('steps'):.0f} |")
+    lines.append(f"\nMean over all {len(rates)} tasks (not attempted = 0): {sum(rates) / len(rates):.1%}. "
+                 f"Total model cost: ${total_cost:.2f}")
+    text = "\n".join(lines) + "\n"
+    (out / "summary.md").write_text(text)
+    return text
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tasks", nargs="+", default=PHASE1)
+    ap.add_argument("--episodes", type=int, default=3, help="episode indices 0..N-1 per task")
+    ap.add_argument("--start", type=int, default=0, help="first episode index")
+    ap.add_argument("--label", required=True)
+    ap.add_argument("--model", default=None, help="Bedrock model id (default: configs/bedrock.yaml)")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--dev", action="store_true", help="development run (never counted)")
+    a = ap.parse_args()
+
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    if not a.dev and dirty:
+        print("refusing a counted run with uncommitted changes:\n" + dirty)
+        return 2
+    capx = ROOT / "external" / "cap-x"
+    meta = {"dev": a.dev, "dooms_commit": git("rev-parse", "HEAD") + ("-dirty" if dirty else ""),
+            "capx_commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=capx, capture_output=True, text=True).stdout.strip(),
+            "model": a.model or yaml.safe_load((ROOT / "configs" / "bedrock.yaml").read_text())["default_model"],
+            "label": a.label}
+    out = _mk(ROOT / "runs" / "capgym_robosuite" / a.label)
+    work = []
+    for name in a.tasks:
+        f = out / f"{name}.jsonl"
+        done = {json.loads(l)["episode"] for l in f.read_text().splitlines() if l.strip()} if f.exists() else set()
+        todo = [e for e in range(a.start, a.start + a.episodes) if e not in done]
+        if todo:
+            work.append((name, todo, a, meta))
+    if work:
+        with mp.get_context("spawn").Pool(min(a.workers, len(work))) as pool:
+            pool.map(run_task, work)
+    print("\n" + summarise(a.label))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
