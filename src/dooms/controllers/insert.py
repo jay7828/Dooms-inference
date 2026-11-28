@@ -18,6 +18,7 @@ STUCK_MOVE = 0.002      # m
 SEATED_BELOW = 0.02     # m: stuck this far below the target = down the post / in the hole
 JIGGLE_R = 0.003        # m: tiny circle used to free a stuck object once it is in
 JIGGLE_SECONDS = 1.0    # s: still stuck after jiggling this long = resting on the bottom (seated)
+MAX_DEPTH = 0.25        # m: never go further than this below the target
 ADMIT_GAIN = 0.002      # m/s per N of sideways contact force (yield to it)
 
 
@@ -31,7 +32,9 @@ class Insert(PosAlign):
     name = "Insert"
 
     def __init__(self, source: str, target: str, offset: float, priority: int = 1, stage: int = 0):
-        super().__init__(source, target, "z", offset, priority, stage)
+        # an insertion always goes down until the object rests (seated); `offset` only sets the minimum depth, so a
+        # too-shallow value cannot leave a ring perched near the top of its post. MAX_DEPTH is a safety stop.
+        super().__init__(source, target, "z", min(float(offset), -MAX_DEPTH), priority, stage)
         self._acc: list[np.ndarray] = []
         self._bias: np.ndarray | None = None
         self._z_hist: deque = deque()

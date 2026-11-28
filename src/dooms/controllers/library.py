@@ -54,8 +54,8 @@ Insert(source, target, offset)
   spiral if it catches on the rim. `source` must be a keypoint of the grasped object; it may be away from the fingers
   (a ring held by its handle). First carry `source` to hover a few cm above `target` with PosAlign x, y, z (squared up
   with YawAlign if both are square), then use Insert in the next subtask; do not put PosAlign on the same source in
-  the Insert stage. Parameter name: o_d (metres, negative = below the target; e.g. -0.2 = all the way down, it
-  stops when seated).
+  the Insert stage. It always continues down until the object rests (seated), so the depth parameter only matters as
+  a minimum. Parameter name: o_d (metres below the target, e.g. -0.2).
 
 Gripper(action)
   action = open | close | width. `open` releases, `close` grasps whatever is between the fingers,

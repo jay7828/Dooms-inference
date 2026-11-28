@@ -199,6 +199,23 @@ from the hole's centre; the square peg is 3.2 cm wide and 13 cm tall. The hole c
 roughly square to it (at 45 deg the peg's 4.5 cm diagonal jams). Success: nut centre within 3 cm of the peg in x and y,
 lower than 5 cm above the table, gripper moved away.
 
+## Overnight run (2026-11-28 -> 29): instructions and budget
+
+From the user: get public benchmark numbers; Bedrock spend from 2026-11-28 evening on is capped at **$60-70 in total**
+for the public benchmark; then a separate task, **robustness to environment change**, with real numbers (it may go
+past $70 only if the public benchmark itself used the budget). Work until it works; report in the morning.
+
+Spend ledger (model cost, from that message on):
+| Run | Purpose | Cost |
+|---|---|---|
+| g2-nut-insert (dev) | first Claude attempts at insertion | $2.21 |
+| g2-nut-insert2 (dev) | after fixes: first Claude-planned nut success (1/3) | $0.93 |
+
+Public benchmark allocation (episodes per task, CaP-Gym protocol is 100): lift 100, stack 100, restack 100 if it fits,
+nut assembly as many as the remaining budget allows. The runner's `--budget` stops a run at its cap.
+Environment change: visual perturbations of the CaP-Gym scenes (`--perturb camera|lighting|table|all`: moved and
+turned camera, dim side light, dark table, all three), lift and stack, compared with the unperturbed counted runs.
+
 ## Gates (stop and report at each)
 
 | Gate | What | Seeds | Cost | Pass condition |
