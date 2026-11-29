@@ -65,7 +65,12 @@ DEV_POINTS = {"nut_handle_top": ("SquareNut_handle_site", "SquareNut_main", 0.01
               "peg_top": ("peg1", "peg1", 0.10)}
 
 
-PERTURBATIONS = ("none", "camera", "lighting", "table", "all")
+# camera_stale: the camera is moved exactly as in "camera" but the system is NOT told (it keeps using the old pose),
+# like a bumped camera nobody recalibrated. All others report the true camera pose.
+# Gripper constant for self-calibration: robot-frame offset from the TCP to the centre of the closed fingertips' lowest
+# visible slab. Measured once with the camera as installed (scripts/capgym/calib_check.py, pass 1).
+TIP_OFFSET = np.array([0.0089, 0.0, 0.0032])
+PERTURBATIONS = ("none", "camera", "lighting", "table", "all", "camera_stale")
 
 
 class StepBudgetExhausted(RuntimeError):
@@ -100,6 +105,8 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         if perturb not in PERTURBATIONS:
             raise ValueError(f"perturb must be one of {sorted(PERTURBATIONS)}")
         self.perturb = perturb
+        self.camera_pose_override: np.ndarray | None = None   # set by self-calibration (adapter frame, 4x4)
+        self._T_believed: np.ndarray | None = None              # camera_stale: the pose before the camera moved
         self.ground_truth_env = None          # Pipeline: no Dooms-side grading; CaP-X's task_completed() is the judge
         self.camera_name = self.capx.render_camera_names[0]
         self.width = self.height = 512                                 # CaP-X's render size
@@ -138,7 +145,8 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         """Environment change for robustness tests (visual only: the physics, the scene layout and CaP-X's success
         check are untouched). Re-applied after every reset because robosuite rebuilds the model."""
         m = self.m
-        kinds = {"all": ("camera", "lighting", "table")}.get(self.perturb, (self.perturb,))
+        kinds = {"all": ("camera", "lighting", "table"), "camera_stale": ("camera",)}.get(self.perturb, (self.perturb,))
+        self._T_believed = self._camera_pose() if self.perturb == "camera_stale" else None
         if "camera" in kinds:                    # moved and turned task camera
             cid = m.camera(self.camera_name).id
             m.cam_pos[cid] += np.array([0.05, 0.06, -0.04])
@@ -158,6 +166,27 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
                     m.geom_rgba[g] = np.array([0.45, 0.32, 0.22, 1.0])
         if kinds != ("none",):
             mujoco.mj_forward(m, self.d)
+
+    def _camera_pose(self) -> np.ndarray:
+        """The camera's true pose in the adapter frame (4x4, MuJoCo camera axes)."""
+        mujoco.mj_forward(self.m, self.d)
+        cid = self.m.camera(self.camera_name).id
+        T = np.eye(4)
+        T[:3, :3] = self.rot_to_frame(self.d.cam_xmat[cid].reshape(3, 3))
+        T[:3, 3] = self.to_frame(self.d.cam_xpos[cid])
+        return T
+
+    def self_calibrate(self, seed: int = 10 ** 6):
+        """Re-measure the camera pose with the robot's own motion (perception/self_calibration.py) and use it from now
+        on. Done once, before the episodes (like recalibrating after a camera was bumped); the next reset clears the
+        step counter, so it costs no episode any of its step budget."""
+        from ..execution.runtime import Runtime
+        from ..perception.self_calibration import calibrate
+        self.reset(seed)
+        res = calibrate(self, Runtime(self, self.cfg, self.q_home), lambda: self.render(hide_sites=True),
+                        tip_offset=TIP_OFFSET)
+        self.camera_pose_override = res.T_world_cam
+        return res
 
     def to_frame(self, p_world: np.ndarray) -> np.ndarray:
         return self.R.T @ (np.asarray(p_world, dtype=float) - self.o)
@@ -193,22 +222,26 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
             self._renderers[(w, h)] = mujoco.Renderer(self.m, height=h, width=w)
         return self._renderers[(w, h)]
 
-    def render(self, camera: str = "scene") -> RGBDObservation:
+    def render(self, camera: str = "scene", hide_sites: bool = False) -> RGBDObservation:
+        """hide_sites: leave out MuJoCo's site visuals (robosuite draws a debug guide line from the gripper down to the
+        table, which a real camera would not see). Used by self-calibration only; the agents get the normal image."""
         if camera != "scene":
             raise ValueError(f"CaP-Gym tasks provide one camera ({self.camera_name}); '{camera}' is not available")
         w, h = self.width, self.height
         r = self._renderer(w, h)
-        r.update_scene(self.d, camera=self.camera_name)
+        opt = mujoco.MjvOption()
+        if hide_sites:
+            opt.sitegroup[:] = 0
+        r.update_scene(self.d, camera=self.camera_name, scene_option=opt)
         rgb = r.render().copy()
         r.enable_depth_rendering()
-        r.update_scene(self.d, camera=self.camera_name)
+        r.update_scene(self.d, camera=self.camera_name, scene_option=opt)
         depth = r.render().copy().astype(np.float32)
         r.disable_depth_rendering()
         depth[depth >= 0.99 * self.m.vis.map.zfar * self.m.stat.extent] = 0.0
         cid = self.m.camera(self.camera_name).id
-        T = np.eye(4)
-        T[:3, :3] = self.rot_to_frame(self.d.cam_xmat[cid].reshape(3, 3))
-        T[:3, 3] = self.to_frame(self.d.cam_xpos[cid])
+        T = (self.camera_pose_override if self.camera_pose_override is not None
+             else self._T_believed if self._T_believed is not None else self._camera_pose())
         cam = CameraParams.from_fovy("scene", w, h, float(self.m.cam_fovy[cid]), T)
         return RGBDObservation(rgb=rgb, depth=depth, camera=cam, t=self.state().t)
 

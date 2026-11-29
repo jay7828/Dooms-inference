@@ -56,6 +56,9 @@ def run_task(args) -> None:
                                       "pipeline": {"wrist_refine": False, "skill_library_dir": None,
                                                    "record_video": True}})
     env = CapxRobosuiteEnv(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"], perturb=a.perturb)
+    if a.self_calibrate:
+        cal = env.self_calibrate()
+        print(f"{name:<14} self-calibration: {cal.n_points} views, fit rms {1000 * cal.rms:.1f} mm", flush=True)
     for ep in episodes:
         if a.budget is not None:
             spent = sum(float(json.loads(l).get("cost_usd") or 0) for f in out.glob("*.jsonl")
@@ -130,7 +133,9 @@ def main() -> int:
     ap.add_argument("--model", default=None, help="Bedrock model id (default: configs/bedrock.yaml)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--dev", action="store_true", help="development run (never counted)")
-    ap.add_argument("--perturb", default="none", choices=["none", "camera", "lighting", "table", "all"],
+    ap.add_argument("--self-calibrate", action="store_true",
+                    help="re-measure the camera pose with the robot's own motion before the episodes (no model calls)")
+    ap.add_argument("--perturb", default="none", choices=["none", "camera", "lighting", "table", "all", "camera_stale"],
                     help="environment change for robustness runs (visual only; never part of the public benchmark)")
     ap.add_argument("--budget", type=float, default=None,
                     help="stop starting episodes once this label's model cost reaches this many USD")
@@ -144,7 +149,7 @@ def main() -> int:
     meta = {"dev": a.dev, "dooms_commit": git("rev-parse", "HEAD") + ("-dirty" if dirty else ""),
             "capx_commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=capx, capture_output=True, text=True).stdout.strip(),
             "model": a.model or yaml.safe_load((ROOT / "configs" / "bedrock.yaml").read_text())["default_model"],
-            "label": a.label, "perturb": a.perturb}
+            "label": a.label, "perturb": a.perturb, "self_calibrate": a.self_calibrate}
     out = _mk(ROOT / "runs" / "capgym_robosuite" / a.label)
     work = []
     for name in a.tasks:
