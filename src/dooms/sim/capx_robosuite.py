@@ -70,7 +70,7 @@ DEV_POINTS = {"nut_handle_top": ("SquareNut_handle_site", "SquareNut_main", 0.01
 # Gripper constant for self-calibration: robot-frame offset from the TCP to the centre of the closed fingertips' lowest
 # visible slab. Measured once with the camera as installed (scripts/capgym/calib_check.py, pass 1).
 TIP_OFFSET = np.array([0.0089, 0.0, 0.0032])
-PERTURBATIONS = ("none", "camera", "lighting", "table", "all", "camera_stale")
+PERTURBATIONS = ("none", "camera", "lighting", "table", "all", "camera_stale", "all_stale")
 
 
 class StepBudgetExhausted(RuntimeError):
@@ -145,8 +145,9 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         """Environment change for robustness tests (visual only: the physics, the scene layout and CaP-X's success
         check are untouched). Re-applied after every reset because robosuite rebuilds the model."""
         m = self.m
-        kinds = {"all": ("camera", "lighting", "table"), "camera_stale": ("camera",)}.get(self.perturb, (self.perturb,))
-        self._T_believed = self._camera_pose() if self.perturb == "camera_stale" else None
+        kinds = {"all": ("camera", "lighting", "table"), "camera_stale": ("camera",),
+                 "all_stale": ("camera", "lighting", "table")}.get(self.perturb, (self.perturb,))
+        self._T_believed = self._camera_pose() if self.perturb.endswith("_stale") else None
         if "camera" in kinds:                    # moved and turned task camera
             cid = m.camera(self.camera_name).id
             m.cam_pos[cid] += np.array([0.05, 0.06, -0.04])

@@ -21,6 +21,9 @@ Guidelines
 - Typical pick-and-place: "Approach <object> for pre-grasp", "Grasp <object>", "Lift <object> up",
   "Move over <destination>", "Place down <object>", "Release and retract".
 - Stacking or other tasks follow the same pattern with the appropriate objects.
+- The plan must END in the state the instruction asks for. Release an object only when the instruction puts it
+  somewhere (place, put, stack, insert...). When the goal is the object held, lifted or raised, the last subtask
+  leaves it grasped in the air: no "Release and retract" (releasing would drop it and undo the task).
 - 4 to 8 subtasks. Use short imperative names; the description states what is true when it is done.
 - If a FAILURE CONTEXT is given, the previous attempt went wrong: plan a recovery from the CURRENT
   scene and gripper state shown, not from the beginning of the original plan.

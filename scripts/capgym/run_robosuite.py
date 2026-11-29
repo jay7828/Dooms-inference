@@ -135,7 +135,7 @@ def main() -> int:
     ap.add_argument("--dev", action="store_true", help="development run (never counted)")
     ap.add_argument("--self-calibrate", action="store_true",
                     help="re-measure the camera pose with the robot's own motion before the episodes (no model calls)")
-    ap.add_argument("--perturb", default="none", choices=["none", "camera", "lighting", "table", "all", "camera_stale"],
+    ap.add_argument("--perturb", default="none", choices=["none", "camera", "lighting", "table", "all", "camera_stale", "all_stale"],
                     help="environment change for robustness runs (visual only; never part of the public benchmark)")
     ap.add_argument("--budget", type=float, default=None,
                     help="stop starting episodes once this label's model cost reaches this many USD")

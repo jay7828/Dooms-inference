@@ -74,10 +74,10 @@ class SkillGenerator(Agent):
                 if len(ch.description.strip()) < 15:
                     raise ValueError(f"subtask {sid}: a new skill needs a general one-sentence `description`")
                 recipe = ch.recipe.model_copy(update={"subtask_id": sid, "keypoints": list(ch.recipe.keypoints) + defined})
-                unbound = [k for k in referenced_keypoints(recipe.controllers) if k not in ch.role_bindings.values()]
-                if unbound:
-                    raise ValueError(f"subtask {sid}: put every object keypoint used by the new skill into role_bindings "
-                                     f"(role name -> keypoint); missing: {unbound}")
+                # repair: a keypoint the new skill uses but did not bind becomes a role of its own (only reuse is affected)
+                for k in referenced_keypoints(recipe.controllers):
+                    if k not in ch.role_bindings.values():
+                        ch.role_bindings[k if k not in ch.role_bindings else f"{k}_role"] = k
             recipes.append(recipe)
             from_library = ch.recipe is None and library is not None and library.get(ch.skill_name) is not None
             infos.append({"subtask_id": sid, "skill_name": ch.skill_name, "reused": from_library,
@@ -104,6 +104,13 @@ class SkillGenerator(Agent):
                     raise ValueError(f"subtask {rec.subtask_id}: new keypoint '{name}' needs a precise description "
                                      "of what the vision system should point at")
             for c in rec.controllers:
+                # repair: YawAlign on a bare keypoint means that keypoint's edge axis (the only vector it can align to)
+                if c.type == "YawAlign":
+                    for attr in ("source", "target"):
+                        v = getattr(c, attr)
+                        if v and v not in ("eef_y", "eef_y_axis") and not v.endswith("_axis") and "__to__" not in v \
+                                and (v in vocab or v in defined):
+                            setattr(c, attr, f"{v}_axis")
                 if c.type == "Force" and not allow_force:
                     raise ValueError(f"subtask {rec.subtask_id}: this robot has NO force sensor, so the Force controller is not "
                                      "available. Lower onto the surface with PosAlign and a small z offset instead "
