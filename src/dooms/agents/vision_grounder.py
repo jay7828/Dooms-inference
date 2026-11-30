@@ -81,6 +81,8 @@ class VisionGrounder(Agent):
             snapped = snap_to_face_centre(obs, kp, u, v)
             if snapped is not kp and self._fits(obs, snapped):
                 new = snapped
+            elif (w := geometry.solid_top_width(obs, u, v)) is not None and w < self.max_open - 0.01:
+                return kp            # one solid piece that fits the gripper (a round cap): nothing to search for
             else:
                 g = geometry.graspable_spot(obs, u, v, kp.pos[:2], self.max_open, self.finger)
                 # same surface the model pointed at (or through): not the top of something stacked on it

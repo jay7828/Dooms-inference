@@ -130,6 +130,15 @@ def post_top(obs: RGBDObservation, u: float, v: float):
     return np.array([*ctr, t.z]), (axis if fill > 0.85 else None), (90.0 if a / b < 1.2 else 180.0)
 
 
+def solid_top_width(obs: RGBDObservation, u: float, v: float) -> float | None:
+    """Short side (m) of the object's top if it is one solid convex face, else None."""
+    t = top_layer(obs, u, v)
+    if t is None or post_top(obs, u, v) is None:
+        return None
+    ys, xs = np.nonzero(t.mask)
+    return float(_rect(to_plane(obs, np.stack([xs, ys], 1).astype(float), t.z))[3])
+
+
 def graspable_spot(obs: RGBDObservation, u: float, v: float, near_xy, max_open: float = 0.08, finger: dict | None = None):
     """(point, axis) where a top-down parallel gripper fits: solid material across the closing direction narrower than
     the opening, free table for both fingers. `axis` is horizontal and PERPENDICULAR to the closing direction (align
