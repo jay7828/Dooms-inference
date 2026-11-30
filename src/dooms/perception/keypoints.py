@@ -140,3 +140,94 @@ def lift_pixel(obs: RGBDObservation, name: str, u: float, v: float) -> Keypoint:
     if normal is None:
         normal = np.array([0.0, 0.0, 1.0])
     return Keypoint(name, pos, normal, axis, sym)
+
+
+SNAP_MAX = 0.04          # m: never move a pointed keypoint further than this
+SNAP_SEARCH_PX = (0, 4, 8)
+FACE_HALF = 0.07         # m: half-width of the window searched for the face
+FACE_TOL = 0.0025        # m: plane thickness
+
+
+def metric_face(obs: RGBDObservation, u: float, v: float, n: np.ndarray, c: np.ndarray, d: float):
+    """(centre, edge axis, symmetry, short side) of the horizontal rectangular face containing the pixel, or None. Fitted in metric
+    coordinates on the face's own plane: in pixels a tilted square is a rhombus, so a pixel rectangle misses it."""
+    if abs(n[2]) < 0.9:
+        return None
+    h, w = obs.depth.shape
+    ui, vi = int(round(u)), int(round(v))
+    r = int(np.clip(np.ceil(FACE_HALF * obs.camera.fx / max(d, 1e-3)), 12, 110))
+    x0, x1, y0, y1 = max(0, ui - r), min(w, ui + r + 1), max(0, vi - r), min(h, vi + r + 1)
+    vs, us = np.mgrid[y0:y1, x0:x1]
+    pts = points_world(obs, us.ravel(), vs.ravel())
+    ok = (obs.depth[y0:y1, x0:x1].ravel() > 0) & (np.abs((pts - c) @ n) < FACE_TOL)
+    mask = ok.reshape(vs.shape).astype(np.uint8)
+    _, lab = cv2.connectedComponents(mask, connectivity=4)
+    mine = lab[min(max(vi - y0, 0), lab.shape[0] - 1), min(max(ui - x0, 0), lab.shape[1] - 1)]
+    if mine == 0:
+        return None
+    face = lab == mine
+    if face.sum() < 40 or face[0].any() or face[-1].any() or face[:, 0].any() or face[:, -1].any():
+        return None                                          # too small, or an open surface (the table)
+    cnts, _ = cv2.findContours(face.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    hull = np.zeros_like(mask)
+    cv2.fillConvexPoly(hull, cv2.convexHull(np.concatenate(cnts)), 1)
+    if face.sum() / hull.sum() < 0.88:
+        return None                                          # a ring, an L, or a partly hidden face
+    e1 = np.cross([0.0, 1.0, 0.0], n)
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(n, e1)
+    q = pts.reshape(*vs.shape, 3)[face] - c
+    xy = np.stack([q @ e1, q @ e2], axis=1).astype(np.float32)
+    (cx, cy), (a, b), ang = cv2.minAreaRect(xy)
+    if min(a, b) < 0.008 or cv2.contourArea(cv2.convexHull(xy)) / (a * b) < 0.85:
+        return None                                          # not a rectangle (round top, triangle)
+    th = np.radians(ang) + (np.pi / 2 if b > a else 0.0)     # direction of the long side
+    axis = np.cos(th) * e1 + np.sin(th) * e2
+    axis[2] = 0.0
+    return c + cx * e1 + cy * e2, axis / np.linalg.norm(axis), (90.0 if max(a, b) / min(a, b) < 1.2 else 180.0), min(a, b)
+
+
+def snap_to_face_centre(obs: RGBDObservation, kp: Keypoint, u: float, v: float) -> Keypoint:
+    """The model says WHICH face it means; depth says where that face's centre is. If the pixel lies on (or within a few
+    pixels of) a clean horizontal rectangular face, return the keypoint moved to that face's centre; otherwise the
+    keypoint unchanged. Only for keypoints described as the centre of something."""
+    if obs.depth is None:
+        return kp
+    h, w = obs.depth.shape
+    for r in SNAP_SEARCH_PX:
+        best = None
+        for k in range(1 if r == 0 else 8):
+            uu, vv = u + r * np.cos(k * np.pi / 4), v + r * np.sin(k * np.pi / 4)
+            if not (0 <= uu < w and 0 <= vv < h):
+                continue
+            try:
+                d = depth_at(obs, uu, vv, win=1, q=50.0)
+            except ValueError:
+                continue
+            fit = fit_surface(obs, uu, vv, radius=3, d0=d)
+            if fit is None or fit[2] > 0.002:
+                continue
+            n, c, _ = fit
+            face = metric_face(obs, uu, vv, n, c, d)
+            if face is None:
+                continue
+            centre, axis, sym, _ = face
+            if centre[2] < 0.006:                            # bare table seen through an opening, not an object's face
+                continue
+            move = float(np.linalg.norm(centre - kp.pos))
+            if move <= SNAP_MAX and (best is None or move < best[0]):
+                best = (move, centre, n, axis, sym)
+        if best is not None:
+            return Keypoint(kp.name, best[1], best[2], best[3], best[4])
+    return kp
+
+
+def face_width(obs: RGBDObservation, u: float, v: float) -> float | None:
+    """Short side (m) of the rectangular face at the pixel, or None."""
+    try:
+        d = depth_at(obs, u, v, win=1, q=50.0)
+    except ValueError:
+        return None
+    fit = fit_surface(obs, u, v, radius=3, d0=d)
+    face = None if fit is None else metric_face(obs, u, v, fit[0], fit[1], d)
+    return None if face is None else float(face[3])

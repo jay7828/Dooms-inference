@@ -234,3 +234,25 @@ Phases 2-3 are planned only after G5.
 
 `docs/benchmarks/robosuite-results.md`: table per task (n, solved, 95% CI, calls, cost, time), the 7-task mean with
 "not attempted" rows, protocol differences vs AMP1, and the commit/model/CaP-X versions.
+
+## Geometric grounding (2026-12-01, branch feat/geometric-grounding, $0: no model calls; NOT a benchmark result)
+
+Cause of the low accuracy, measured from the saved start scenes of the counted runs: Claude names the right object but
+its pixel is off. Stack success by error of the green cube's point: 0-10 mm 82/82, 10-20 mm 39/45, 20-30 mm 4/8, more 1/4.
+Nut: the hole centre was off by 3-6 cm in most cases, the peg's point was often on its side, grasps were on the frame.
+Two code faults added to it: a neighbour's keypoint within 6 cm was attached to the hand at grasp, and the robot's own hand
+was counted as an obstacle.
+
+Change: the model says what it means, depth measures where it is (`perception/geometry.py`, `snap_to_face_centre`):
+centre of a face, centre of an opening, top of a post, and a spot where both fingers fit. Falls back to the model's point.
+
+Counterfactual replay (`scripts/capgym/replay.py`: Claude's saved plans and pixels, same start scenes, today's code):
+| Task | geometry off | geometry on |
+|---|---|---|
+| nut assembly (37 episodes with a saved plan) | 0/37, 0/37 | 30/37 (three identical repeats) |
+| cube stack (100, three repeats) | 85, 86, 86 | 95, 93, 96 |
+| scripted nut insertion, 12 px pointing noise | 1/20 | 16/20 |
+
+Limits: these episodes were seen during development; a replayed Claude cannot react; cube sizes are re-randomised by
+robosuite so cube replays are approximate; restack could not be replayed faithfully (off: 52 vs 62 saved); simulated depth
+is perfect (the geometry itself was also checked with 1-2 mm depth noise).

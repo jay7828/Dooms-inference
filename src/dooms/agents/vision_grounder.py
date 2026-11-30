@@ -1,6 +1,8 @@
 """Vision Grounder: VLM points at requested keypoints (coarse -> zoomed refinement), depth lifts them to 3D."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from ..controllers.base import Keypoint
@@ -8,7 +10,8 @@ from ..llm.base import Image
 from ..llm.schemas import KeypointRequest, PixelPoints
 from ..perception.camera import RGBDObservation
 from ..perception.backproject import pixel_ray
-from ..perception.keypoints import lift_pixel
+from ..perception import geometry
+from ..perception.keypoints import face_width, lift_pixel, snap_to_face_centre
 from ..perception.viz import draw_grid, encode_png
 from .base import Agent, AgentError
 
@@ -27,6 +30,11 @@ class VisionGrounder(Agent):
         super().__init__(llm, bedrock_cfg)
         self.refine_iters = refine_iters
         self.last_pixels: dict[str, tuple[float, float]] = {}
+        self.grasp_names: set[str] = set()      # keypoints the plan closes the gripper on (set by the pipeline)
+        self.measured: set[str] = set()         # keypoints whose position was measured rather than pointed at
+        self.grasp_measured: set[str] = set()   # ... by the grasp search: their axis is the pad direction
+        self.max_open, self.finger = 0.08, None
+        self.geometric = True          # centre-type keypoints: the model picks the face, depth measures its centre
         self.table_repoints = 0        # points re-asked because they landed on the bare table
 
     # -- pointing ---------------------------------------------------------------------------
@@ -61,6 +69,45 @@ class VisionGrounder(Agent):
         zu, zv, vis = pts[req.name]
         return x0 + zu / ZOOM, y0 + zv / ZOOM
 
+    def _measure(self, obs: RGBDObservation, r: KeypointRequest, kp: Keypoint, u: float, v: float) -> Keypoint:
+        """The model says what it means; depth says where it is (perception/geometry.py). Falls back to the model's
+        own point whenever the object does not clearly have the feature."""
+        self.measured.discard(r.name)
+        self.grasp_measured.discard(r.name)
+        if obs.depth is None or (_about_table(r) and r.name not in self.grasp_names):
+            return kp
+        up, new = np.array([0.0, 0.0, 1.0]), None
+        if r.name in self.grasp_names:
+            snapped = snap_to_face_centre(obs, kp, u, v)
+            if snapped is not kp and self._fits(obs, snapped):
+                new = snapped
+            else:
+                g = geometry.graspable_spot(obs, u, v, kp.pos[:2], self.max_open, self.finger)
+                # same surface the model pointed at (or through): not the top of something stacked on it
+                if g is not None and (abs(g[0][2] - kp.pos[2]) < 0.015 or kp.pos[2] < TABLE_Z):
+                    new = Keypoint(r.name, g[0], up, g[1], 180.0)
+                    self.grasp_measured.add(r.name)
+        elif _about_opening(r):
+            g = geometry.opening_centre(obs, u, v)
+            new = None if g is None else Keypoint(r.name, g[0], up, g[1], g[2])
+        elif _about_centre(r):
+            snapped = snap_to_face_centre(obs, kp, u, v)
+            new = None if snapped is kp else snapped
+            if new is None and re.search(r"\btop\b", _text(r)):
+                g = geometry.post_top(obs, u, v)
+                if g is not None and np.linalg.norm(g[0][:2] - kp.pos[:2]) < 0.05:
+                    new = Keypoint(r.name, g[0], up, g[1], g[2])
+        if new is None:
+            return kp
+        self.measured.add(r.name)
+        return new
+
+    def _fits(self, obs: RGBDObservation, kp: Keypoint) -> bool:
+        """A snapped face is graspable at its centre if it is narrower than the gripper opening."""
+        u, v = geometry.to_pixel(obs, kp.pos[None])[0]
+        w = face_width(obs, u, v)
+        return w is None or w < self.max_open - 0.01
+
     # -- public -----------------------------------------------------------------------------
     def ground(self, requests: list[KeypointRequest], obs: RGBDObservation,
                heights: dict[str, float] | None = None) -> dict[str, Keypoint]:
@@ -94,6 +141,8 @@ class VisionGrounder(Agent):
                     self.table_repoints += 1
             except ValueError as e:
                 raise GroundingError(f"{r.name}: {e}") from e
+            if self.geometric:
+                kp = self._measure(obs, r, kp, u, v)
             self.last_pixels[r.name] = (u, v)
             out[r.name] = kp
         return out
@@ -106,6 +155,21 @@ def _about_table(r: KeypointRequest) -> bool:
     """Requests that legitimately point at the table (free spots, push starts, places to put things)."""
     text = f"{r.name} {r.description}".lower()
     return any(w in text for w in ("table", "floor", "free spot", "empty spot", "bare", "spot"))
+
+
+def _text(r: KeypointRequest) -> str:
+    return f"{r.name} {r.description}".lower().replace("_", " ")
+
+
+def _about_opening(r: KeypointRequest) -> bool:
+    return re.search(r"\b(hole|opening)\b", _text(r)) is not None and re.search(r"\b(cent(er|re)|middle)\b|\bhole$", _text(r)) is not None
+
+
+def _about_centre(r: KeypointRequest) -> bool:
+    """Requests for the middle of a surface (not an edge, corner, rim or side of it)."""
+    if re.search(r"\b(edge|corner|rim|side|left|right|hole|opening|inside|interior)\b", _text(r)):
+        return False
+    return re.search(r"\b(cent(er|re)|middle|top)\b", _text(r)) is not None
 
 
 class OracleGrounder:

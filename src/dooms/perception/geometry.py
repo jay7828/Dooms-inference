@@ -1,0 +1,229 @@
+"""Measure the thing the model pointed at. A vision-language model reliably says WHICH object and which kind of feature
+it means, but its pixel is often 1-5 cm off. Depth says exactly where the feature is:
+
+  * `opening_centre`: centre of the hole of the (flat-topped) object near the pixel,
+  * `post_top`:       centre of the top face of the object near the pixel (the pixel may be on its side),
+  * `graspable_spot`: a place on that object where the open fingers fit on both sides of solid material.
+
+Each returns None when the object does not have the feature: the caller then keeps the model's own point.
+Nothing here knows any particular object."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+import cv2
+import numpy as np
+
+from .backproject import points_world
+from .camera import RGBDObservation
+
+MIN_H = 0.008            # m above the table: part of an object
+MAX_H = 0.25             # m: higher than this is the arm, not an object on the table
+TOP_TOL = 0.004          # m: thickness of the top layer
+SEED_PX = 28             # px: the pointed pixel may miss the object by this much
+MAX_OBJECT = 0.25        # m: anything wider is not a graspable object
+RES = 0.002              # m: raster resolution
+
+
+@dataclass
+class TopLayer:
+    mask: np.ndarray     # (H, W) bool: pixels of the object's top layer
+    body: np.ndarray     # (H, W) bool: all pixels of the object
+    other: np.ndarray    # (H, W) bool: pixels of other things above the table
+    z: float             # height of the top layer
+
+
+def _height(obs: RGBDObservation) -> np.ndarray:
+    h, w = obs.depth.shape
+    obs = replace(obs, depth=cv2.medianBlur(obs.depth.astype(np.float32), 5))     # sensor noise, edges kept
+    vs, us = np.mgrid[0:h, 0:w]
+    z = points_world(obs, us.ravel(), vs.ravel())[:, 2].reshape(h, w)
+    return np.where(obs.depth > 0, z, -1.0)
+
+
+def to_plane(obs: RGBDObservation, uv: np.ndarray, z: float) -> np.ndarray:
+    """(N, 2) world x, y of pixel rays on the horizontal plane at height z."""
+    cam = obs.camera
+    d = np.stack([(uv[:, 0] - cam.cx) / cam.fx, -(uv[:, 1] - cam.cy) / cam.fy, -np.ones(len(uv))], axis=1) @ cam.T_world_cam[:3, :3].T
+    o = cam.T_world_cam[:3, 3]
+    return (o + d * ((z - o[2]) / d[:, 2])[:, None])[:, :2]
+
+
+def to_pixel(obs: RGBDObservation, xyz: np.ndarray) -> np.ndarray:
+    cam = obs.camera
+    p = (xyz - cam.T_world_cam[:3, 3]) @ cam.T_world_cam[:3, :3]
+    return np.stack([cam.cx + cam.fx * p[:, 0] / -p[:, 2], cam.cy - cam.fy * p[:, 1] / -p[:, 2]], axis=1)
+
+
+def top_layer(obs: RGBDObservation, u: float, v: float) -> TopLayer | None:
+    """The object at (or nearest to) the pixel, and its top layer. The table is z = 0."""
+    if obs.depth is None:
+        return None
+    z = _height(obs)
+    occ = (z > MIN_H) & (z < MAX_H)
+    _, lab = cv2.connectedComponents(occ.astype(np.uint8), connectivity=4)
+    h, w = z.shape
+    ys, xs = np.nonzero(occ)
+    if len(ys) == 0:
+        return None
+    d2 = (xs - u) ** 2 + (ys - v) ** 2
+    for k in np.argsort(d2)[:400]:
+        if d2[k] > SEED_PX ** 2:
+            return None
+        body = lab == lab[ys[k], xs[k]]
+        if body.sum() < 60 or body[0].any() or body[:, 0].any() or body[:, -1].any():
+            continue                                         # a speck, or something reaching in from the image border
+        top = float(np.percentile(z[body], 95))
+        by, bx = np.nonzero(body)
+        xy = to_plane(obs, np.stack([bx, by], 1).astype(float), top)
+        if np.ptp(xy, axis=0).max() > MAX_OBJECT:
+            continue
+        mask = body & (np.abs(z - top) < TOP_TOL)
+        return TopLayer(mask, body, occ & ~body, top)
+    return None
+
+
+def _rect(xy: np.ndarray):
+    (cx, cy), (a, b), ang = cv2.minAreaRect(xy.astype(np.float32))
+    th = np.radians(ang) + (np.pi / 2 if b > a else 0.0)
+    fill = cv2.contourArea(cv2.convexHull(xy.astype(np.float32))) / max(a * b, 1e-9)
+    return np.array([cx, cy]), np.array([np.cos(th), np.sin(th), 0.0]), max(a, b), min(a, b), fill
+
+
+def opening_centre(obs: RGBDObservation, u: float, v: float):
+    """(centre, edge axis or None, symmetry) of the largest opening enclosed by the object's top layer."""
+    t = top_layer(obs, u, v)
+    if t is None:
+        return None
+    cnts, hier = cv2.findContours(t.mask.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    best = None
+    for c, hh in zip(cnts, hier[0] if hier is not None else []):
+        if hh[3] < 0 or len(c) < 12:
+            continue
+        xy = to_plane(obs, c.reshape(-1, 2).astype(float), t.z)
+        area = cv2.contourArea(cv2.convexHull(xy.astype(np.float32)))
+        if area > 1e-4 and (best is None or area > best[0]):
+            best = (area, xy)
+    if best is None:
+        return None
+    ctr, axis, a, b, fill = _rect(best[1])
+    return np.array([*ctr, t.z]), (axis if fill > 0.85 else None), (90.0 if a / b < 1.2 else 180.0)
+
+
+def post_top(obs: RGBDObservation, u: float, v: float):
+    """(centre, edge axis or None, symmetry) of the solid top face of the object at the pixel."""
+    t = top_layer(obs, u, v)
+    if t is None:
+        return None
+    cnts, hier = cv2.findContours(t.mask.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    outer = [c for c, hh in zip(cnts, hier[0] if hier is not None else []) if hh[3] < 0]
+    if not outer:
+        return None
+    c = max(outer, key=cv2.contourArea)
+    hull = np.zeros(t.mask.shape, np.uint8)
+    cv2.fillConvexPoly(hull, cv2.convexHull(c), 1)
+    if t.mask.sum() / max(hull.sum(), 1) < 0.85:
+        return None                                          # not one solid convex face
+    ctr, axis, a, b, fill = _rect(to_plane(obs, c.reshape(-1, 2).astype(float), t.z))
+    if b < 0.008:
+        return None
+    return np.array([*ctr, t.z]), (axis if fill > 0.85 else None), (90.0 if a / b < 1.2 else 180.0)
+
+
+def graspable_spot(obs: RGBDObservation, u: float, v: float, near_xy, max_open: float = 0.08, finger: dict | None = None):
+    """(point, axis) where a top-down parallel gripper fits: solid material across the closing direction narrower than
+    the opening, free table for both fingers. `axis` is horizontal and PERPENDICULAR to the closing direction (align
+    eef_y with it at 90 deg). Prefers long contact, then spots near `near_xy`."""
+    t = top_layer(obs, u, v)
+    if t is None:
+        return None
+    ys, xs = np.nonzero(t.mask)
+    xy = to_plane(obs, np.stack([xs, ys], 1).astype(float), t.z)
+    lo, hi = xy.min(0) - 0.09, xy.max(0) + 0.09
+    nx, ny = np.ceil((hi - lo) / RES).astype(int)
+    gx, gy = np.meshgrid(lo[0] + (np.arange(nx) + .5) * RES, lo[1] + (np.arange(ny) + .5) * RES)
+    cells = np.stack([gx.ravel(), gy.ravel()], 1)
+    px = np.rint(to_pixel(obs, np.column_stack([cells, np.full(len(cells), t.z)]))).astype(int)
+    h, w = t.mask.shape
+    inside = (px[:, 0] >= 0) & (px[:, 0] < w) & (px[:, 1] >= 0) & (px[:, 1] < h)
+    solid, busy = np.zeros(len(cells), bool), np.zeros(len(cells), bool)
+    solid[inside] = t.mask[px[inside, 1], px[inside, 0]]
+    busy[inside] = (t.mask | t.other)[px[inside, 1], px[inside, 0]]
+    solid, busy = solid.reshape(ny, nx), busy.reshape(ny, nx)
+
+    def look(grid, p):                                       # p: (..., 2) world
+        i = np.clip(((p - lo) / RES).astype(int), 0, [nx - 1, ny - 1])
+        return grid[i[..., 1], i[..., 0]]
+
+    f = finger or {}
+    fc, fl = f.get("center", 0.052), f.get("length", 0.030)
+    inner, outer = fc - fl / 2, fc + fl / 2
+    half_w = 0.011                                           # half width of the finger body
+    line = np.arange(-inner, inner + 1e-9, RES)
+    along = np.arange(inner, outer + 1e-9, 0.003)
+    across = np.arange(-half_w, half_w + 1e-9, 0.002)
+    pad = np.arange(-0.009, 0.0091, 0.002)
+    pts = xy[:: max(1, len(xy) // 500)]
+    best = None
+    for th in np.arange(0, np.pi, np.pi / 24):
+        c, p = np.array([np.cos(th), np.sin(th)]), np.array([-np.sin(th), np.cos(th)])     # closing dir, pad dir
+        prof = look(solid, pts[:, None, :] + line[None, :, None] * c)                         # (N, L)
+        for q, row in zip(pts, prof):
+            m = len(line) // 2
+            if not row[m]:
+                continue
+            a, b = m, m
+            while a > 0 and row[a - 1]:
+                a -= 1
+            while b < len(row) - 1 and row[b + 1]:
+                b += 1
+            width = (b - a) * RES
+            if width < 0.004 or width > max_open - 0.015 or a == 0 or b == len(row) - 1:
+                continue
+            q = q + c * (line[a] + line[b]) / 2               # centre the fingers on the material
+            grid = along[:, None, None] * c + across[None, :, None] * p
+            if (look(busy, q + grid).mean() > 0.04) or (look(busy, q - grid).mean() > 0.04):
+                continue
+            # antipodal: under the pads both material edges must run parallel to them (a corner would squeeze out)
+            rows = look(solid, q + pad[:, None, None] * p + line[None, :, None] * c)
+            left, right = [], []
+            for rr in rows:
+                if not rr[m]:
+                    continue
+                i = m - np.argmin(rr[m::-1]) if not rr[: m + 1].all() else 0
+                j = m + np.argmin(rr[m:]) if not rr[m:].all() else len(rr) - 1
+                left.append(line[i])
+                right.append(line[j])
+            contact = len(left) / len(rows)
+            if contact < 0.7:
+                continue
+            spread = float(max(np.ptp(left), np.ptp(right)))
+            if spread > 0.005:
+                continue
+            score = contact - 10 * spread - 2.0 * float(np.linalg.norm(q - np.asarray(near_xy)[:2])) - 2.0 * width
+            if best is None or score > best[0]:
+                best = (score, q, p, width)
+    if best is None:
+        return None
+    _, q, p, _ = best
+    return np.array([*q, t.z]), np.array([*p, 0.0])
+
+
+def held_opening_centre(obs: RGBDObservation, u: float, v: float, z: float, tol: float = 0.012, reach: float = 0.06):
+    """Centre (world) of the enclosed opening of a HELD flat object whose surface is at about height z, near the pixel.
+    The held object touches the gripper in the image, so it is separated by height instead of connectivity."""
+    if obs.depth is None:
+        return None
+    mask = (np.abs(_height(obs) - z) < tol).astype(np.uint8)
+    cnts, hier = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    near = to_plane(obs, np.array([[u, v]], float), z)[0]
+    best = None
+    for c, hh in zip(cnts, hier[0] if hier is not None else []):
+        if hh[3] < 0 or len(c) < 12:
+            continue
+        xy = to_plane(obs, c.reshape(-1, 2).astype(float), z)
+        ctr, _, a, b, _ = _rect(xy)
+        d = float(np.linalg.norm(ctr - near))
+        if b > 0.01 and a < 0.12 and d < reach and (best is None or d < best[0]):
+            best = (d, ctr)
+    return None if best is None else np.array([*best[1], z])
