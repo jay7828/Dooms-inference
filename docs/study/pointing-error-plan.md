@@ -42,3 +42,8 @@ direction, fixed per episode, not told to the system, no self-calibration). Comp
 - Gate 3: 7-task mean of the full benchmark at least 85%, and live ON vs OFF (pooled over the 6 tasks, ON = the benchmark) p < 0.05
   in a Cochran-Mantel-Haenszel test stratified by task.
 - Infrastructure failures (network, throttling, credentials) are waited out; episodes hit by them are not recorded and are rerun.
+
+## Interim rule for the full benchmark (2026-12-02, before any v9 episode was run)
+After 50 episodes of every task, one check: continue to 100 only if the 7-task mean is at least 80%; otherwise stop and report the
+partial result. This can only stop the run for poor results, which biases the mean of completed runs slightly upward; it will be disclosed.
+Gate 3's test is computed on the 100 episodes. No code change at the interim check.
