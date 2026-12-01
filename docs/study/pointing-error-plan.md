@@ -1,0 +1,25 @@
+# Pointing-error study: plan (written 2026-12-02, before any run of the study)
+
+Question: how does pointing error change the success of a zero-shot manipulation pipeline, and how much does geometric
+measurement recover? No model calls; a stand-in gives fixed plans and points at the true feature + Gaussian pixel noise.
+
+## Design
+- Tasks: the 7 CaP-Gym robosuite tasks, fresh random scenes (robosuite ignores seeds, so conditions do not share scenes).
+  Judge: CaP-X task_completed(). Step budgets as in the benchmark.
+- Factor 1, noise: sigma = 0, 2, 4, 6, 8 px (per image axis, per keypoint, per grounding; the zoom step keeps the same error).
+- Factor 2, geometry ON (as in v8) or OFF (position = the pointed pixel lifted with depth and a plane fit; no face centring, opening /
+  post / grasp search, bar or handle measurement, held re-measurement, workspace crop). Everything else is identical,
+  including retries, the release check and the plan. The plan names the finger direction in both conditions.
+- 40 episodes per cell: 7 x 5 x 2 x 40 = 2800. No run is discarded except simulator crashes, which are reported.
+- spill_wipe: OFF means a single pointed spot, so it cannot pass by construction. Reported separately, not pooled.
+
+## Analysis
+- Primary: per task, ON vs OFF at sigma = 4 px, two-sided Fisher exact test, Holm correction over the 6 pooled tasks.
+- Secondary: success vs sigma (Wilson 95% CI), vs the first-grounding error in mm (logistic fit per task and condition); pooled mean over
+  the 6 tasks; mean number of regrounds. All cells are reported.
+- What would count against the idea: no significant gain at 4 px in most tasks, or a loss at sigma = 0 (geometry harming good points).
+
+## Known before the study (not blind)
+The geometry code was developed on these tasks, and spot checks of the two-arm and wipe tasks at 0, 3 and 6 px and of the cube and nut
+tasks by replay were already run with geometry ON. Plans for the study are hand-written. Real errors of a model are not
+Gaussian (it also points at the wrong part); the study says nothing about that, nor about planning.
