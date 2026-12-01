@@ -311,3 +311,20 @@ Fixed at $0 (not yet seen by live Claude): the grounder shows only the enlarged 
 arm and the giving hand stays on its side; the height conversion is a scene fact; a bar is measured on its top face only (the
 slanted view's side face biased it 10-16 mm sideways). Stand-in checks after the fixes: handover with Claude's carry mistakes,
 3 px: 37/40 (24/30 on the code before the top-face fix); handover with a good plan, 6 px: 38/40; lift 3 px: 40/40; 115 tests.
+
+## Handover retests and the v8 freeze (2026-12-01/02, dev runs, never counted)
+
+- v8-handover (commit 12d185f): 0/2, $0.91; three more episodes were lost to a network outage (no connection to Bedrock) and
+  say nothing. Cause: Claude marked both grip points on the hammer's head, or the free end on the head.
+- Fix: the model says which object; depth finds its handle and free end (`handle_section`), the receiving hand gets the free end.
+- v8-handover2 (commit 98c34b7): **5/5**, $0.77, 4-5 calls per episode. 95% CI 57-100%.
+- Every handover fix was designed after seeing live failures of this task; disclose with any result.
+
+Restack planning ($0, not yet seen by live Claude): two deterministic plan checks before anything moves: a gripper sent to a second
+object while holding the first; an object put down where it was picked up, or on the object that stands on it. At most two rounds;
+the reason goes back to the planner. On 543 saved plans (v3, v4, v6b, v7) they fire 7 times, all restack: both v7
+failures, one v4 failure, and 4 plans of episodes that ended solved; the two of those that were read had grabbed the lower cube.
+Regression: v7-check stack replays 159/165 (v7's own code 59/60; the check fired 0 times in the 6 replays inspected),
+lift and nut 15/15, new tasks 10/10 each in the stand-in check, 118 tests.
+
+Tag **bench-robosuite-v8**. Spend since the cap message: about $133.

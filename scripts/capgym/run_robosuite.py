@@ -27,7 +27,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-PHASE1 = ["cube_lifting", "cube_stack", "cube_restack", "nut_assembly"]
+ALL_TASKS = ["cube_lifting", "cube_stack", "cube_restack", "nut_assembly", "spill_wipe", "two_arm_lift", "two_arm_handover"]
 
 
 def git(*args) -> str:
@@ -125,7 +125,7 @@ def summarise(label: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", nargs="+", default=PHASE1)
+    ap.add_argument("--tasks", nargs="+", default=ALL_TASKS)
     ap.add_argument("--episodes", type=int, default=3, help="episode indices 0..N-1 per task")
     ap.add_argument("--start", type=int, default=0, help="first episode index")
     ap.add_argument("--label", required=True)

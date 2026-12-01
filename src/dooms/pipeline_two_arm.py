@@ -284,5 +284,12 @@ class TwoArmPipeline(Pipeline):
     def _reobserve_held(self, recipes) -> None:
         return None
 
+    @staticmethod
+    def _busy_hand(recipes):
+        return None
+
+    def _put_back(self, recipes):
+        return None
+
     def _check_obstacles(self, recipes, params):
         return None

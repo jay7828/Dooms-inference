@@ -37,6 +37,8 @@ from .task import TaskSpec
 MAX_EPISODE_SIM_SECONDS = 240.0
 GRASP_TCP_MIN = 0.012          # m: never push the fingertips lower than this above the table for a searched grasp
 HOVER_MIN = 0.05              # m: carry a held opening at least this far above the post before inserting
+PUT_BACK = 0.03                # m: putting an object down this close to where it was picked up changes nothing
+MAX_PLAN_ROUNDS = 2
 WIPE_AGAIN = 4                 # go over what is left of a wiped area at most this many more times
 WIPE_FIRM, WIPE_MAX = 40.0, 90.0    # N: a wipe presses at least this hard; repeated ones harder, up to the maximum
 FELL = 0.02                   # m: a placed object this much lower than where it was let go has fallen
@@ -516,6 +518,49 @@ class Pipeline:
         e = st.tcp_rot[:, 1][:2]
         return e / np.linalg.norm(e)
 
+    @staticmethod
+    def _busy_hand(recipes) -> str | None:
+        """A plan that sends the gripper to another object while it still holds the first one cannot work."""
+        holding = None
+        for r in recipes.recipes:
+            for st in sorted({c.stage for c in r.controllers}):
+                cs = [c for c in r.controllers if c.stage == st]
+                if holding:
+                    other = next((c.target for c in cs if c.type == "PosAlign" and c.source == "eef_tcp"
+                                  and c.target not in (None, "eef_tcp", holding)), None)
+                    if other:
+                        return (f"subtask {r.subtask_id} moves the gripper to '{other}' while it still holds the object grasped at "
+                                f"'{holding}'. The gripper can hold only one object: put the held object down where it should go "
+                                "(move the HELD keypoint there, lower it, release, retract) before approaching anything else.")
+                for c in cs:
+                    if c.type == "Gripper" and c.action == "open":
+                        holding = None
+                    elif c.type == "Gripper" and c.action == "close" and holding is None:
+                        holding = next((x.target for x in r.controllers if x.type == "PosAlign" and x.source == "eef_tcp"
+                                        and x.stage < st and x.target != "eef_tcp"), None)
+        return None
+
+    def _put_back(self, recipes) -> str | None:
+        """A plan that puts an object down where it was picked up changes nothing; and an object cannot be put on top of the
+        one that stands on it."""
+        grasps, i0 = self._grasp_names(recipes), self._stage_start
+        stages = self._stages(recipes)
+        for i, r in enumerate(recipes.recipes):
+            if i < i0 or stages[i] != stages[i0]:
+                continue
+            for c in r.controllers:
+                if c.type == "PosAlign" and c.axis == "x" and c.source in grasps and c.target not in (None, "eef_tcp", c.source):
+                    a, b = self.store.kps.get(c.source), self.store.kps.get(c.target)
+                    if a is not None and b is not None and np.linalg.norm(a.pos[:2] - b.pos[:2]) < PUT_BACK:
+                        if b.pos[2] > a.pos[2] + 0.015:
+                            return (f"'{c.target}' is directly ABOVE '{c.source}': that object stands on the one the plan picks up, so "
+                                    "it cannot be picked up and put on top of it. First move the upper object to a free place "
+                                    "(an empty spot on the table), then continue.")
+                        return (f"the plan picks up the object at '{c.source}' and puts it down at '{c.target}', which is where it was "
+                                "picked up: that changes nothing. Compare the arrangement the instruction asks for (which object "
+                                "must end up on or in which) with the arrangement in the image, and plan to reach the former.")
+        return None
+
     def _check_geometry(self, recipes, params) -> str | None:
         """A top-down gripper cannot point opposite to a sideways-facing surface (e.g. the cap of a bottle lying down)."""
         for recipe in recipes.recipes:
@@ -598,6 +643,10 @@ class Pipeline:
             self._ground_plan(recipes, tag, self._stage_keypoints(recipes, start))
         except (GroundingError, AgentError) as e:
             return f"grounding failed: {e}"
+        if start == 0 and not dec.clears_obstacle and self.cfg["pipeline"].get("plan_check", True):
+            wrong = self._busy_hand(recipes) or self._put_back(recipes)
+            if wrong:
+                return "PLAN: " + wrong
         if check_obstacles and self.cfg["pipeline"].get("obstacle_check", True):
             blocked = self._check_geometry(recipes, params) or self._check_obstacles(recipes, params)
             if blocked:
@@ -689,7 +738,7 @@ class Pipeline:
             self.env.record = bool(pc.get("record_video", False)) and self.run_dir is not None
             self._save("scene.png", self.env.render("scene").rgb)
             failure = None
-            replans_used, obstacle_rounds, plan_no = 0, 0, 0
+            replans_used, obstacle_rounds, plan_no, plan_rounds = 0, 0, 0, 0
             while True:
                 dec, recipes, params = self._plan(failure)
                 self._save(f"plan_{plan_no}.json", {"subtasks": dec.model_dump(), "recipes": recipes.model_dump(),
@@ -700,7 +749,7 @@ class Pipeline:
                         dec, recipes, params, tag=f"p{plan_no}" + (f"r{tries}" if tries else ""),
                         check_obstacles=(not dec.clears_obstacle) and obstacle_rounds < pc.get("max_obstacle_rounds", 2),
                         start=start)
-                    if failure is None or failure.startswith("OBSTACLE:") or "time budget" in failure:
+                    if failure is None or failure.startswith(("OBSTACLE:", "PLAN:")) or "time budget" in failure:
                         break
                     action = self.advisor.recovery(
                         failure, regrounds_used=tries, max_regrounds=pc.get("max_regrounds", 0), replans_used=replans_used,
@@ -727,6 +776,12 @@ class Pipeline:
                         self.runtime.go_home()
                         continue
                     break
+                if failure.startswith("PLAN:") and plan_rounds < MAX_PLAN_ROUNDS:
+                    plan_rounds += 1
+                    res.subtask_log.append({"plan": f"p{plan_no - 1}", "subtask": 0, "name": "plan check", "attempt": 0, "reason": failure,
+                                            "ok": False, "sim_s": 0.0, "gripper_mm": 0.0, "verdict": failure, "script": "", "keypoints": {}})
+                    failure = f"The proposed plan was rejected before it was executed (nothing has moved): {failure[5:].strip()}"
+                    continue
                 if failure.startswith("OBSTACLE:") and plan_no < 8:
                     obstacle_rounds += 1
                     res.obstacles.append(failure[len("OBSTACLE:"):].strip())
