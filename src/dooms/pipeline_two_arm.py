@@ -61,8 +61,10 @@ class TwoArmPipeline(Pipeline):
         self.store.clear()
         self._looked: set[str] = set()
         if isinstance(self.grounder, VisionGrounder):
-            self.grounder.bars = True
-            self.grounder.workspace = ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30))
+            self.geo = bool(self.cfg["pipeline"].get("geometric_grounding", True))    # off only for ablations
+            self.grounder.bars = self.geo
+            if self.geo:
+                self.grounder.workspace = ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30))
 
     # ------------------------------------------------ plan structure
     @staticmethod
@@ -125,7 +127,7 @@ class TwoArmPipeline(Pipeline):
     def _relook(self, recipe) -> None:
         """Before a hand reaches for something the other hand holds in the air: measure where that bar really is (the object
         tips and turns while the first gripper closes on it). No model call: the tracked point says where to look."""
-        for c in recipe.controllers:
+        for c in recipe.controllers if getattr(self, "geo", True) else ():
             n = c.target
             if not (c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z" and n and self._in_air(n)
                     and c.arm not in self.store.holders(n)) or n in self._looked:
@@ -163,7 +165,7 @@ class TwoArmPipeline(Pipeline):
         return None
 
     def _ground_plan(self, recipes, tag: str, names=None) -> None:
-        pair = self._handover_pair(recipes) if isinstance(self.grounder, VisionGrounder) else None
+        pair = self._handover_pair(recipes) if isinstance(self.grounder, VisionGrounder) and self.geo else None
         todo = pair is not None and any(n not in self.store.kps and (names is None or n in names) for n in pair)
         self.grounder.pair_names = set(pair) if todo else set()
         super()._ground_plan(recipes, tag, names)

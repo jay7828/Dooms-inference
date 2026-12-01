@@ -90,11 +90,11 @@ def truth(env, name: str) -> np.ndarray:
     return p
 
 
-def stand_in(env, task: str, noise: float, rng) -> MockLLM:
+def stand_in(env, task: str, noise: float, rng, workspace: bool = True) -> MockLLM:
     kps, steps, vals = PLANS[task]
     vals = {**vals, "zero": 0.0, "down": 180.0}
     names = [n for n, _ in steps]
-    state = {"pix": {}, "ws": ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30)) if env.profile.arms == 2 else None}
+    state = {"pix": {}, "ws": ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30)) if env.profile.arms == 2 and workspace else None}
 
     def decompose(content, schema):
         return {"observations": "x", "feasible": True, "subtasks": [{"id": i + 1, "name": n, "description": n} for i, n in enumerate(names)]}
@@ -106,7 +106,7 @@ def stand_in(env, task: str, noise: float, rng) -> MockLLM:
             out.append({"subtask_id": i + 1, "skill_name": f"skill_{i + 1}", "role_bindings": {}, "description": "a skill made for this check",
                         "keypoints": [{"name": k, "description": d} for k, d in kps.items()] if i == 0 else [],
                         "recipe": {"subtask_id": i + 1, "keypoints": [], "controllers": ctl,
-                                   "params": [{"name": p, "description": "p", "unit": "deg" if p == "down" else "N" if p == "press" else "m"}
+                                   "params": [{"name": p, "description": "p", "unit": "deg" if p in ("down", "q") else "N" if p == "press" else "m"}
                                               for p in dict.fromkeys(c["param"] for c in cs if c.get("param"))]}})
         return {"choices": out}
 

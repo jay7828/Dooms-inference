@@ -23,3 +23,9 @@ measurement recover? No model calls; a stand-in gives fixed plans and points at 
 The geometry code was developed on these tasks, and spot checks of the two-arm and wipe tasks at 0, 3 and 6 px and of the cube and nut
 tasks by replay were already run with geometry ON. Plans for the study are hand-written. Real errors of a model are not
 Gaussian (it also points at the wrong part); the study says nothing about that, nor about planning.
+
+## Amendment 1 (before the study run; after a 4-episode plumbing check at sigma = 0)
+With geometry OFF, nut_assembly and two_arm_lift failed 4/4 with perfect points: the plan's finger direction relied on a measured edge.
+That would be an unfair OFF condition. The finger direction now comes from two pointed keypoints in both conditions
+(nut: hole -> handle; pot: handle 0 -> handle 1; hammer: grip -> free end). Cubes keep their top-face edge (available in both).
+The plumbing episodes (runs/study/plumbing*) are not part of the study.
