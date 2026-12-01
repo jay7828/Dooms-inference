@@ -17,7 +17,7 @@ VOCABULARY = {MIDPOINT: "the point on the table plane (z = 0) halfway between th
 SAME_OBJECT = 0.30             # m: points of a grasped object the plan uses later are attached up to this far from the hand
 GIVE_BACK = (0.05, 0.12)       # m: the giving hand stays this far on its own side of the point between the arms
 GIVE_HEIGHT = (0.22, 0.32)     # m above the table plane
-TAKE_AT, HAND_GAP, HEAD_ROOM = 0.020, 0.068, 0.060     # m: receiving hand from the free end; between hands; hand to head
+TAKE_AT, HAND_GAP, HEAD_ROOM = 0.020, 0.068, 0.050     # m: receiving hand from the free end; between hands; hand to head
 RELOOK_MAX = 0.06              # m: a re-measured held point further off than this is something else
 RAISED = 0.05                  # m: a held object this much higher than where it was seen is in the air
 LOW_TOP = 0.08                 # m: a part whose top is lower than this stands or lies on the table

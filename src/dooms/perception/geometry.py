@@ -430,13 +430,18 @@ def handle_section(obs: RGBDObservation, uv, seed_px: float = 60.0, bin_m: float
         if np.isfinite(wid).sum() < 8:
             return None
         # the narrow part: the longest run of bins that are neither much wider nor much taller than the narrower half
-        w0, z0 = np.nanmedian(wid[wid <= np.nanmedian(wid)]), np.nanmedian(top[wid <= np.nanmedian(wid)])
-        ok = np.isfinite(wid) & (wid < 1.5 * w0 + 0.006) & (np.abs(top - z0) < 0.03)
+        # slivers (a part seen past the edge of another) say nothing about the width
+        mat = np.isfinite(wid) & (wid > 0.012)
+        if mat.sum() < 6:
+            return None
+        low = mat & (top <= np.median(top[mat]))
+        w0, z0 = np.median(wid[low]), np.median(top[low])
+        ok = np.isfinite(wid) & (wid < 1.5 * w0 + 0.006) & (np.abs(top - z0) < 0.03) & (wid > 0.008)
         run, i = None, 0
         while i < len(ok):
             if ok[i]:
                 j = i
-                while j + 1 < len(ok) and (ok[j + 1] or (j + 2 < len(ok) and ok[j + 2])):
+                while j + 1 < len(ok) and ok[j + 1: j + 4].any():
                     j += 1
                 if run is None or j - i > run[1] - run[0]:
                     run = (i, j)
