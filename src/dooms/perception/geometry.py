@@ -324,11 +324,30 @@ def bar_point(obs: RGBDObservation, p: np.ndarray, uv=None, radius: float = 0.05
         if not solid[k] or e[k] > 0.04:
             return None
         p = q[k]
+    # a slanted view shows the bar's side too: work on its top face. The top may slope along the bar.
     d = np.linalg.norm(q[:, :2] - p[:2], axis=1)
-    m = (solid & (np.abs(z - p[2]) < tol) & (d < radius)).reshape(h, w)
+    local = solid & (d < 0.02) & (np.abs(z - p[2]) < 0.04)
+    p = np.array([p[0], p[1], float(np.percentile(z[local], 92))]) if local.sum() >= 4 else p
+    d = np.linalg.norm(q[:, :2] - p[:2], axis=1)
+    m = (solid & (np.abs(z - p[2]) < tol + 0.3 * d) & (d < radius)).reshape(h, w)
     _, lab = cv2.connectedComponents(m.astype(np.uint8))
     k = int(np.argmin(np.where(m.ravel(), d, 9.0)))
     m = (lab == lab.ravel()[k]).ravel() & m.ravel()
+    if m.sum() < 8:
+        return None
+    A = np.column_stack([q[m][:, :2] - p[:2], np.ones(int(m.sum()))])
+    zz, keep = q[m][:, 2], np.ones(int(m.sum()), bool)
+    for _ in range(4):                                       # plane through the top face: drop what lies below it (the sides)
+        if keep.sum() < 8:
+            break
+        c, *_ = np.linalg.lstsq(A[keep], zz[keep], rcond=None)
+        if np.linalg.norm(c[:2]) > 0.7:
+            c = np.array([0.0, 0.0, float(np.percentile(zz, 90))])
+        r = zz - A @ c
+        keep = r > -0.006
+    idx = np.nonzero(m)[0][keep]
+    m = np.zeros_like(m)
+    m[idx] = True
     xy = q[m][:, :2]
     if len(xy) < 8:
         return None

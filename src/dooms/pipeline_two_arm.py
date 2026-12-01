@@ -15,6 +15,8 @@ MIDPOINT = "arms_midpoint"
 VOCABULARY = {MIDPOINT: "the point on the table plane (z = 0) halfway between the two robot bases, on the straight line "
                         "between them; known exactly (nothing has to be seen there)"}
 SAME_OBJECT = 0.30             # m: points of a grasped object the plan uses later are attached up to this far from the hand
+GIVE_BACK = (0.05, 0.12)       # m: the giving hand stays this far on its own side of the point between the arms
+GIVE_HEIGHT = (0.22, 0.32)     # m above the table plane
 RELOOK_MAX = 0.06              # m: a re-measured held point further off than this is something else
 RAISED = 0.05                  # m: a held object this much higher than where it was seen is in the air
 LOW_TOP = 0.08                 # m: a part whose top is lower than this stands or lies on the table
@@ -59,6 +61,7 @@ class TwoArmPipeline(Pipeline):
         self._looked: set[str] = set()
         if isinstance(self.grounder, VisionGrounder):
             self.grounder.bars = True
+            self.grounder.workspace = ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30))
 
     # ------------------------------------------------ plan structure
     @staticmethod
@@ -189,6 +192,7 @@ class TwoArmPipeline(Pipeline):
                     top = float(kp.pos[2])
                     values[c.param] = (max(LOW_TCP - top, -REACH_DOWN) if top < LOW_TOP
                                        else float(np.clip(values[c.param], *BAR_DEPTH)))
+        self._face_receiver(recipe, recipes, values)
         # an arm moving what it holds keeps its hand pointing down, unless the plan says otherwise
         for arm, st in {(c.arm, c.stage) for c in recipe.controllers if c.type == "PosAlign"}:
             if any(c.type == "AxisAlign" and c.arm == arm and c.stage == st and c.source == "eef_z" for c in recipe.controllers):
@@ -199,6 +203,36 @@ class TwoArmPipeline(Pipeline):
                                                          priority=2, stage=st, arm=arm))
                 values["geo_down"] = 180.0
         return recipe, values
+
+    def _face_receiver(self, recipe, recipes, values: dict) -> None:
+        """Bringing a held object to the point between the arms, of which the other hand will take another part: the giving
+        hand stays on its own side, and that part faces the receiving arm (a plan often names the right points but gets a
+        sign or the turned vector wrong)."""
+        arm_of = {c.source: c.arm for c in recipe.controllers if c.type == "PosAlign" and c.target == MIDPOINT
+                  and c.arm in self.store.holders(c.source)}
+        for grip, arm in arm_of.items():
+            stages = self._stages(recipes)
+            later = [c for i, r in enumerate(recipes.recipes) if i > self._current and stages[i] == stages[self._current] for c in r.controllers]
+            take = next((c.target for c in later if c.type == "PosAlign" and c.arm != arm and c.source == "eef_tcp"
+                         and c.target != grip and arm in self.store.holders(c.target)), None)
+            if take is None:
+                continue
+            st = min(c.stage for c in recipe.controllers if c.type == "PosAlign" and c.source == grip and c.target == MIDPOINT)
+            sign = -1.0 if arm == 0 else 1.0
+            for c in recipe.controllers:
+                if c.type == "PosAlign" and c.source == grip and c.target == MIDPOINT:
+                    name = f"geo_{c.axis}_{arm}"
+                    v = values[c.param]
+                    values[name] = (sign * float(np.clip(abs(v), *GIVE_BACK)) if c.axis == "x" else
+                                    float(np.clip(v, *GIVE_HEIGHT)) if c.axis == "z" else float(np.clip(v, -0.05, 0.05)))
+                    c.param = name
+            recipe.controllers = [c for c in recipe.controllers if not (c.arm == arm and c.type == "YawAlign" and c.stage >= st)
+                                  and not (c.arm == arm and c.type == "AxisAlign" and c.source != "eef_z")]
+            stages_here = {c.stage for c in recipe.controllers if c.arm == arm and c.type == "PosAlign" and c.source == grip}
+            for s in stages_here:
+                recipe.controllers.append(ControllerSpec(type="YawAlign", source=f"{grip}__to__{take}", target="world_x",
+                                                         param="geo_face", priority=2, stage=s, arm=arm))
+            values["geo_face"] = 0.0 if arm == 0 else 180.0
 
     # single-arm checks that do not carry over
     def _verify_release(self, recipes, i):

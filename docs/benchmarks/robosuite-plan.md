@@ -300,3 +300,14 @@ code the same day: 95 and 97); scripted insertion 20/20; 115 tests. Restack cann
 To disclose: the two-arm controller doc and robot spec give generic handover guidance (which end to present, slanted
 approach) and the wiping spec says what a wipe plan looks like; written after reading these tasks' CaP-X prompts and
 oracle code, and while developing on these tasks' scenes. Nothing here shows that Claude writes such plans.
+
+## v8 smoke test (2026-12-01, label v8-smoke, dev, commit cd09488, live Claude, 5 episodes per new task, $3.11; never counted)
+
+spill_wipe 5/5 ($0.083/ep), two_arm_lift 5/5 ($0.170/ep), two_arm_handover 0/5 ($0.370/ep). Handover causes: Claude pointed at
+the table leg instead of the hammer handle (most episodes); wrong side of the midpoint / wrong turned vector in the carry step;
+handover too low (the instruction's z is in the arm-0 base frame, 0.11 m above our table frame).
+
+Fixed at $0 (not yet seen by live Claude): the grounder shows only the enlarged workspace; the taken end always faces the receiving
+arm and the giving hand stays on its side; the height conversion is a scene fact; a bar is measured on its top face only (the
+slanted view's side face biased it 10-16 mm sideways). Stand-in checks after the fixes: handover with Claude's carry mistakes,
+3 px: 37/40 (24/30 on the code before the top-face fix); handover with a good plan, 6 px: 38/40; lift 3 px: 40/40; 115 tests.

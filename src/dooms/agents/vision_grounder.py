@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import numpy as np
 
@@ -9,7 +10,7 @@ from ..controllers.base import Keypoint
 from ..llm.base import Image
 from ..llm.schemas import KeypointRequest, PixelPoints
 from ..perception.camera import RGBDObservation
-from ..perception.backproject import pixel_ray
+from ..perception.backproject import pixel_ray, points_world
 from ..perception import geometry
 from ..perception.keypoints import face_width, lift_pixel, snap_to_face_centre
 from ..perception.viz import draw_grid, encode_png
@@ -36,6 +37,7 @@ class VisionGrounder(Agent):
         self.wipe_names: set[str] = set()       # areas to wipe (set by the pipeline): their whole extent is measured
         self.max_open, self.finger = 0.08, None
         self.bars = False              # two arms: a grasp point is centred on the narrow part (handle, bar) it was pointed at
+        self.workspace = None          # two arms: ((x0, x1), (y0, y1), (z0, z1)) the hands can act in; the rest is not shown
         self.geometric = True          # centre-type keypoints: the model picks the face, depth measures its centre
         self.table_repoints = 0        # points re-asked because they landed on the bare table
 
@@ -130,6 +132,30 @@ class VisionGrounder(Agent):
         w = face_width(obs, u, v)
         return w is None or w < self.max_open - 0.01
 
+    def _point_workspace(self, requests: list[KeypointRequest], obs: RGBDObservation):
+        """Coarse pointing. With a known workspace the model sees only that part of the image, enlarged: what lies below the
+        table (floor, table legs) or at the robots' bases cannot be an answer. Returns the points and the masked view."""
+        if self.workspace is None or obs.depth is None:
+            return self._point(obs.rgb, requests, grid=80, label="coarse"), obs
+        import cv2
+        h, w = obs.depth.shape
+        vs, us = np.mgrid[0:h, 0:w]
+        p = points_world(obs, us.ravel(), vs.ravel())
+        ok = obs.depth.ravel() > 0
+        for k, (lo, hi) in enumerate(self.workspace):
+            ok &= (p[:, k] > lo) & (p[:, k] < hi)
+        mask = cv2.morphologyEx(ok.reshape(h, w).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+        if mask.sum() < 400:
+            return self._point(obs.rgb, requests, grid=80, label="coarse"), obs
+        ys, xs = np.nonzero(mask)
+        x0, x1, y0, y1 = max(0, xs.min() - 4), min(w, xs.max() + 5), max(0, ys.min() - 4), min(h, ys.max() + 5)
+        shown = np.where(mask[..., None], obs.rgb, 128).astype(np.uint8)
+        k = max(1, min(6, int(900 / max(x1 - x0, y1 - y0))))
+        big = cv2.resize(shown[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+        pts = self._point(big, requests, grid=80, label="coarse", extra=" This is the enlarged workspace; everything outside it is grey.")
+        return ({n: (x0 + u / k, y0 + v / k, vis) for n, (u, v, vis) in pts.items()},
+                replace(obs, rgb=shown, depth=np.where(mask, obs.depth, 0).astype(obs.depth.dtype)))
+
     # -- public -----------------------------------------------------------------------------
     def ground(self, requests: list[KeypointRequest], obs: RGBDObservation,
                heights: dict[str, float] | None = None) -> dict[str, Keypoint]:
@@ -137,7 +163,7 @@ class VisionGrounder(Agent):
         its viewing ray with that horizontal plane instead of using depth (depth sees through a hole)."""
         if not requests:
             return {}
-        coarse = self._point(obs.rgb, requests, grid=80, label="coarse")
+        coarse, obs = self._point_workspace(requests, obs)
         out: dict[str, Keypoint] = {}
         self.last_pixels = {}
         for r in requests:

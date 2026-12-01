@@ -18,6 +18,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
+from dooms.agents.vision_grounder import VisionGrounder  # noqa: E402
 from dooms.config import deep_update, load_config  # noqa: E402
 from dooms.llm.base import MockLLM  # noqa: E402
 from dooms.perception.backproject import points_world  # noqa: E402
@@ -52,6 +53,14 @@ PLANS = {
 }
 
 
+def sloppy(task: str) -> None:
+    """The mistakes Claude made in the handover smoke test: wrong side of the midpoint, wrong vector turned, one wait height."""
+    kps, steps, vals = PLANS[task]
+    if task == "two_arm_handover":
+        steps[3] = (steps[3][0], XYZ("hammer_grip", "arms_midpoint", x="wrong_side", z="height") + [YAW("eef_y", "hammer_grip__to__hammer_free_end", "zero"), DOWN(0)])
+        vals.update(wrong_side=0.06, height=0.175)
+
+
 def truth(env, name: str) -> np.ndarray:
     m, d = env.m, env.d
     if name == "spill":
@@ -79,7 +88,7 @@ def stand_in(env, task: str, noise: float, rng) -> MockLLM:
     kps, steps, vals = PLANS[task]
     vals = {**vals, "zero": 0.0, "down": 180.0}
     names = [n for n, _ in steps]
-    state = {"pix": {}}
+    state = {"pix": {}, "ws": ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30)) if env.profile.arms == 2 else None}
 
     def decompose(content, schema):
         return {"observations": "x", "feasible": True, "subtasks": [{"id": i + 1, "name": n, "description": n} for i, n in enumerate(names)]}
@@ -99,6 +108,15 @@ def stand_in(env, task: str, noise: float, rng) -> MockLLM:
         return {"values": [{"subtask_id": i + 1, "name": p, "value": vals[p]} for i, (_, cs) in enumerate(steps)
                            for p in dict.fromkeys(c["param"] for c in cs if c.get("param"))]}
 
+    def crop(obs):                                                  # the same enlarged view the grounder builds
+        seen = {}
+        g = VisionGrounder.__new__(VisionGrounder)
+        g.workspace = state["ws"]
+        g._point = lambda image, reqs, grid, label, extra="": seen.update(shape=image.shape) or {"q": (0.0, 0.0, True), "r": (100.0, 100.0, True)}
+        pts, _ = VisionGrounder._point_workspace(g, [], obs)
+        (x0, y0, _), (x1, y1, _) = pts["q"], pts["r"]
+        return x0, y0, 100.0 / (x1 - x0), seen["shape"]
+
     def point(content, schema):
         text = content[0]
         pts = []
@@ -115,6 +133,9 @@ def stand_in(env, task: str, noise: float, rng) -> MockLLM:
                 obs = env.render("scene")
                 u, v = to_pixel(obs, truth(env, n)[None])[0] + rng.normal(0, noise, 2)
                 state["pix"][n] = (u, v)
+                if state["ws"] is not None:
+                    x0, y0, k, (hh, ww) = *crop(obs)[:3], crop(obs)[3][:2]
+                    u, v = float(np.clip((u - x0) * k, 0, ww)), float(np.clip((v - y0) * k, 0, hh))
                 pts.append({"name": n, "u": float(u), "v": float(v)})
         return {"points": pts}
     return MockLLM({"task_decomposer": decompose, "skill_generator": skills, "parameter_setter": params, "vision_grounder": point})
@@ -125,7 +146,10 @@ def main() -> None:
     ap.add_argument("--task", required=True, choices=sorted(PLANS))
     ap.add_argument("--episodes", type=int, default=5)
     ap.add_argument("--noise", type=float, default=0.0, help="px")
+    ap.add_argument("--sloppy", action="store_true")
     a = ap.parse_args()
+    if a.sloppy:
+        sloppy(a.task)
     spec = yaml.safe_load((ROOT / "configs/capgym/robosuite.yaml").read_text())["tasks"][a.task]
     task = make_task(a.task, spec["instruction"])
     cfg = deep_update(load_config(), {"sim": {"control_hz": spec["control_freq"]},
