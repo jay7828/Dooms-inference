@@ -73,3 +73,43 @@ def test_validate_endpoint_hides_secrets_and_reports_friendly_errors(monkeypatch
     r = TestClient(app).post("/api/bedrock/validate", json={"credentials": {"access_key_id": "AKIA1", "secret_access_key": "s3cr3t-value", "region": "us-east-1"}})
     assert r.status_code == 200 and "s3cr3t-value" not in r.text and "does not match" in r.json()["message"]
     assert TestClient(app).post("/api/bedrock/validate", json={"credentials": {}}).status_code == 400
+
+
+def test_a_benchmark_run_waits_out_network_trouble_and_never_counts_it(monkeypatch):
+    import pytest
+    from botocore.exceptions import ClientError, EndpointConnectionError
+    import dooms.llm.bedrock_client as B
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    clock = {"t": 0.0}
+    monkeypatch.setattr(B.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(B.time, "time", lambda: clock["t"])
+    ok = FakeBedrock()
+
+    class Flaky:
+        n = 0
+
+        def converse(self, **req):
+            self.n += 1
+            if self.n == 1:
+                raise EndpointConnectionError(endpoint_url="x")
+            if self.n < 8:
+                raise ClientError({"Error": {"Code": "ThrottlingException", "Message": ""}}, "converse")
+            return ok.converse(**req)
+
+    def call(c):
+        return c.structured(agent="task_decomposer", system="s", content=["x"], schema=Decomposition)
+    client = BedrockClient({**load_config()["bedrock"], "retry": {"max_attempts": 3, "base_delay_s": 1.5, "network_patience_s": 600}})
+    client.client = Flaky()
+    assert len(call(client).subtasks) == 2
+
+    class Dead:
+        def converse(self, **req):
+            raise EndpointConnectionError(endpoint_url="x")
+    client.client = Dead()
+    with pytest.raises(B.InfrastructureDown):
+        call(client)
+    assert not issubclass(B.InfrastructureDown, Exception)        # the pipeline cannot record it as an episode failure
+    plain = BedrockClient(load_config()["bedrock"])
+    plain.client = Dead()
+    with pytest.raises(EndpointConnectionError):                   # interactive use: unchanged, fails at once
+        call(plain)

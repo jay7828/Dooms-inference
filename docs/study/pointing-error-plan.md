@@ -29,3 +29,16 @@ With geometry OFF, nut_assembly and two_arm_lift failed 4/4 with perfect points:
 That would be an unfair OFF condition. The finger direction now comes from two pointed keypoints in both conditions
 (nut: hole -> handle; pot: handle 0 -> handle 1; hammer: grip -> free end). Cubes keep their top-face edge (available in both).
 The plumbing episodes (runs/study/plumbing*) are not part of the study.
+
+## Amendment 2: sensor errors (written while the main study was running, before looking at any of its results)
+At sigma = 4 px, ON and OFF, the 6 pooled tasks, 40 episodes per cell, each error alone:
+depth noise 2 mm and 5 mm (Gaussian, independent per pixel); camera pose error 0.5 deg + 5 mm and 1 deg + 10 mm (random
+direction, fixed per episode, not told to the system, no self-calibration). Compared with the main study's 4 px cells.
+
+## Live part and gates (fixed before any of it was run)
+- Gate 1: ON significantly better than OFF at 4 px on at least 3 of the 6 tasks (primary test), and not significantly worse at 0 px on any.
+- Gate 2: live check on the frozen tag, 10 restack and 10 handover episodes, each at least 8/10. Not counted in the benchmark.
+- Full benchmark: 7 tasks x 100 on the same tag; live OFF (--no-geometry): 7 tasks x 20.
+- Gate 3: 7-task mean of the full benchmark at least 85%, and live ON vs OFF (pooled over the 6 tasks, ON = the benchmark) p < 0.05
+  in a Cochran-Mantel-Haenszel test stratified by task.
+- Infrastructure failures (network, throttling, credentials) are waited out; episodes hit by them are not recorded and are rerun.

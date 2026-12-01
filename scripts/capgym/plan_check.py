@@ -81,7 +81,7 @@ def truth(env, name: str) -> np.ndarray:
     if name != "hammer_grip":
         return c + ax * (half - 0.02) + [0, 0, r]
     p = c - ax * max(0.0, half - 0.075) + [0, 0, r]              # a person points at a VISIBLE part: the head may hide some
-    obs = env.render("scene")
+    obs = getattr(env, "clean_render", env.render)("scene")
     for _ in range(6):
         u, v = np.rint(to_pixel(obs, p[None])[0]).astype(int)
         if 0 <= u < 512 and 0 <= v < 512 and np.linalg.norm(points_world(obs, np.array([u]), np.array([v]))[0] - p) < 0.02:
@@ -137,7 +137,8 @@ def stand_in(env, task: str, noise: float, rng, workspace: bool = True) -> MockL
                 pts.append({"name": n, "u": float(np.clip((u - x0) * 5, 0, 480)), "v": float(np.clip((v - y0) * 5, 0, 480))})
             else:
                 obs = env.render("scene")
-                u, v = to_pixel(obs, truth(env, n)[None])[0] + rng.normal(0, noise, 2)
+                seen = getattr(env, "clean_render", env.render)("scene")      # where the true feature really is in the image
+                u, v = to_pixel(seen, truth(env, n)[None])[0] + rng.normal(0, noise, 2)
                 state["pix"][n] = (u, v)
                 if state["ws"] is not None:
                     x0, y0, k, (hh, ww) = *crop(obs)[:3], crop(obs)[3][:2]

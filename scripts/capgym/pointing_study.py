@@ -9,6 +9,7 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco
@@ -98,12 +99,46 @@ def truth(env, name):
 PC.truth = truth
 
 
+def degrade(env, depth_mm: float, cam_deg: float, cam_mm: float, rng) -> None:
+    """Sensor errors the pipeline is not told about: depth noise (independent per pixel, the same for repeated looks at an
+    unchanged scene) and a camera pose error (fixed for the episode). The stand-in still points at the true pixel."""
+    cls = type(env)
+    env.camera_pose_override = None
+    env.clean_render = lambda camera="scene", **k: cls.render(env, camera, **k)
+    ax = rng.normal(size=3)
+    ax /= np.linalg.norm(ax)
+    t = rng.normal(size=3)
+    t *= cam_mm / 1000 / np.linalg.norm(t)
+    T = env._camera_pose()
+    R, K = np.zeros(9), np.zeros(4)
+    mujoco.mju_axisAngle2Quat(K, ax, np.deg2rad(cam_deg))
+    mujoco.mju_quat2Mat(R, K)
+    bad = T.copy()
+    bad[:3, :3] = R.reshape(3, 3) @ T[:3, :3]
+    bad[:3, 3] = T[:3, 3] + t
+    seed = int(rng.integers(1 << 30))
+
+    def render(camera="scene", **kw):
+        env.camera_pose_override = None
+        obs = cls.render(env, camera, **kw)
+        if cam_deg or cam_mm:
+            obs = replace(obs, camera=replace(obs.camera, T_world_cam=bad))
+        if depth_mm:
+            n = np.random.default_rng([seed, env.steps]).normal(0, depth_mm / 1000, obs.depth.shape)
+            obs = replace(obs, depth=np.where(obs.depth > 0, obs.depth + n, 0).astype(np.float32))
+        return obs
+    env.render = render
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", nargs="+", required=True)
     ap.add_argument("--episodes", type=int, default=40)
     ap.add_argument("--sigmas", nargs="+", type=float, default=[0, 2, 4, 6, 8])
     ap.add_argument("--geometry", nargs="+", type=int, default=[1, 0])
+    ap.add_argument("--depth-mm", type=float, default=0.0)
+    ap.add_argument("--cam-deg", type=float, default=0.0)
+    ap.add_argument("--cam-mm", type=float, default=0.0)
     ap.add_argument("--out", default="runs/study/pointing")
     a = ap.parse_args()
     out = ROOT / a.out
@@ -123,8 +158,11 @@ def main() -> None:
                     t0 = time.time()
                     rec = {"task": name, "geometry": geo, "sigma": sigma, "episode": ep}
                     try:
+                        env.__dict__.pop("render", None)
                         env.reset(ep)
                         rng = np.random.default_rng([ep, int(10 * sigma), geo])
+                        if a.depth_mm or a.cam_deg or a.cam_mm:
+                            degrade(env, a.depth_mm, a.cam_deg, a.cam_mm, np.random.default_rng([ep, 7]))
                         cfg = deep_update(load_config(), deep_update(base, {"pipeline": {"geometric_grounding": bool(geo)}}))
                         p = make_pipeline(env, PC.stand_in(env, name, sigma, rng, workspace=bool(geo)), cfg, task)
                         first: dict = {}
