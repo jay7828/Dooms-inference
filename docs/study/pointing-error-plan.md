@@ -47,3 +47,7 @@ direction, fixed per episode, not told to the system, no self-calibration). Comp
 After 50 episodes of every task, one check: continue to 100 only if the 7-task mean is at least 80%; otherwise stop and report the
 partial result. This can only stop the run for poor results, which biases the mean of completed runs slightly upward; it will be disclosed.
 Gate 3's test is computed on the 100 episodes. No code change at the interim check.
+
+## Result of Gate 1 (2026-12-02, 2:10 AM): FAIL
+2800 episodes, no crashes. At 4 px ON is significantly better on 2 of 6 tasks (handover 40/40 vs 25/40, nut 37/40 vs 25/40; Holm p < 0.02);
+the rule needed 3. Not worse at 0 px anywhere. The paid steps were not started. Full output: pointing-error-results.txt.
