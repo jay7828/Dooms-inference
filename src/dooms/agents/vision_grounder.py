@@ -89,10 +89,14 @@ class VisionGrounder(Agent):
                 if g is not None and (abs(g[0][2] - kp.pos[2]) < 0.015 or kp.pos[2] < TABLE_Z):
                     new = Keypoint(r.name, g[0], up, g[1], 180.0)
                     self.grasp_measured.add(r.name)
-        elif _about_opening(r):
-            g = geometry.opening_centre(obs, u, v)
-            new = None if g is None else Keypoint(r.name, g[0], up, g[1], g[2])
-        elif _about_centre(r):
+        else:
+            # the wording may mention an opening in passing ("the post that goes through the hole"): the NAME decides,
+            # and an object without an opening falls through to its top
+            text = r.name.replace("_", " ").lower()
+            if _about_opening(r) and not re.search(r"\b(top|peg|post|pin|block)\b", text):
+                g = geometry.opening_centre(obs, u, v)
+                new = None if g is None else Keypoint(r.name, g[0], up, g[1], g[2])
+        if new is None and r.name not in self.grasp_names and (_about_centre(r) or r.name.endswith(("_top", "_center", "_centre"))):
             snapped = snap_to_face_centre(obs, kp, u, v)
             new = None if snapped is kp else snapped
             if new is None and re.search(r"\btop\b", _text(r)):

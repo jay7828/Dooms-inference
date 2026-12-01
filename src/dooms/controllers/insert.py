@@ -19,6 +19,7 @@ SEATED_BELOW = 0.02     # m: stuck this far below the target = down the post / i
 JIGGLE_R = 0.003        # m: tiny circle used to free a stuck object once it is in
 JIGGLE_SECONDS = 1.0    # s: still stuck after jiggling this long = resting on the bottom (seated)
 MAX_DEPTH = 0.25        # m: never go further than this below the target
+DRIFT_MAX = 0.035       # m: never wander further than this sideways from where the insertion started
 ADMIT_GAIN = 0.002      # m/s per N of sideways contact force (yield to it)
 
 
@@ -67,7 +68,7 @@ class Insert(PosAlign):
         stuck = (push > F_MAX / 2 and len(self._z_hist) > 2
                  and abs(self._z_hist[0][1] - p[2]) < STUCK_MOVE and ctx.t_stage > BIAS_SECONDS + STUCK_SECONDS)
         below_rim = p[2] < self._target_pos[2] - SEATED_BELOW
-        if stuck and below_rim:
+        if stuck and below_rim and np.linalg.norm(p[:2] - self._center) < DRIFT_MAX:
             # already down the post / in the hole: friction or the bottom. Jiggle in a tiny circle to free it; if it
             # still does not sink after JIGGLE_SECONDS it is resting on the bottom: seated.
             if self._jiggle_t0 is None:
@@ -89,11 +90,16 @@ class Insert(PosAlign):
             vxy = np.clip((goal - p[:2]) / max(ctx.dt, 1e-3), -V_SEARCH * 3, V_SEARCH * 3)
         else:
             vxy = np.array([d if abs(d) > 0.5 else 0.0 for d in df[:2]]) * ADMIT_GAIN
+        back = self._center - p[:2]
+        if np.linalg.norm(back) > DRIFT_MAX:             # lost the post: come back instead of sliding away
+            vxy = np.clip(2.0 * back, -V_SEARCH, V_SEARCH)
+            vz = max(vz, 0.01)
         jp, _ = ctx.robot.jacobian(p)
         return TaskTerm(J=jp, e=np.array([vxy[0], vxy[1], vz]), gain=1.0, v_max=max(V_DOWN, 3 * V_SEARCH))
 
     def finished(self, ctx: Context) -> bool:
-        return self._seated or abs(self._error(ctx)[1]) < ctx.cfg["execution"]["pos_tol"]
+        near = np.linalg.norm(self._source_now(ctx)[:2] - self._center) < DRIFT_MAX if self._center is not None else True
+        return bool(near) and (self._seated or abs(self._error(ctx)[1]) < ctx.cfg["execution"]["pos_tol"])
 
     def describe(self) -> str:
         return f"Insert({self.source}, {self.target}, offset={self.offset:+.3f} m, max {F_MAX:.0f} N, spiral search)"

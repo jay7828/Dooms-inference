@@ -22,6 +22,7 @@ MAX_H = 0.25             # m: higher than this is the arm, not an object on the 
 TOP_TOL = 0.004          # m: thickness of the top layer
 SEED_PX = 28             # px: the pointed pixel may miss the object by this much
 MAX_OBJECT = 0.25        # m: anything wider is not a graspable object
+ROOM = 0.010             # m: spare room wanted on each side of a finger
 RES = 0.002              # m: raster resolution
 
 
@@ -171,6 +172,7 @@ def graspable_spot(obs: RGBDObservation, u: float, v: float, near_xy, max_open: 
     line = np.arange(-inner, inner + 1e-9, RES)
     along = np.arange(inner, outer + 1e-9, 0.003)
     across = np.arange(-half_w, half_w + 1e-9, 0.002)
+    wide = np.arange(-half_w - ROOM, half_w + ROOM + 1e-9, 0.002)
     pad = np.arange(-0.009, 0.0091, 0.002)
     pts = xy[:: max(1, len(xy) // 500)]
     best = None
@@ -209,7 +211,9 @@ def graspable_spot(obs: RGBDObservation, u: float, v: float, near_xy, max_open: 
             spread = float(max(np.ptp(left), np.ptp(right)))
             if spread > 0.005:
                 continue
-            score = contact - 10 * spread - 2.0 * float(np.linalg.norm(q - np.asarray(near_xy)[:2])) - 2.0 * width
+            g2 = along[:, None, None] * c + wide[None, :, None] * p
+            tight = float(look(busy, q + g2).mean() + look(busy, q - g2).mean())       # little room beside the fingers
+            score = -2.0 * tight + contact - 10 * spread - 2.0 * float(np.linalg.norm(q - np.asarray(near_xy)[:2])) - 6.0 * width
             if best is None or score > best[0]:
                 best = (score, q, p, width)
     if best is None:

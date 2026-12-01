@@ -256,3 +256,19 @@ Counterfactual replay (`scripts/capgym/replay.py`: Claude's saved plans and pixe
 Limits: these episodes were seen during development; a replayed Claude cannot react; cube sizes are re-randomised by
 robosuite so cube replays are approximate; restack could not be replayed faithfully (off: 52 vs 62 saved); simulated depth
 is perfect (the geometry itself was also checked with 1-2 mm depth noise).
+
+### Verify-and-retry and nut fixes (2026-12-01, $0, NOT a benchmark result)
+Traced causes fixed generically: fingertips pressing on the table (up to 214 N) jammed while closing -> unload first; wrist
+joint limit ignored when choosing a symmetric turn; held object carried too low; plans that forgot to keep the gripper down or
+hovered the handle instead of the opening; Insert could wander and still report success; grasp search left no room beside
+the fingers. New: after a contact placement or insertion, look from a clear position and redo the stage if it fell.
+
+| Test | Result |
+|---|---|
+| nut replay (Claude's saved plans) | 37/37 in five runs |
+| stack replay | 94, 96, 95 before the last check fix, 98 after |
+| lift replay | 97/98 (the miss is a v4 plan that releases the cube) |
+| scripted nut insertion, 12 px noise, seeds 1000-1039 (20 of them used in development) | 38/40 |
+| fault injection: cube knocked off after release, check off / on | 0/20 / 20/20 |
+| same, no fault: solved / false alarms | 19/20 / 0 |
+| own scenes, scripted | see commit; 346/350 at v6 too |

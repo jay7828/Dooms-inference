@@ -34,7 +34,9 @@ from .sim.mujoco_env import MuJoCoEnv
 from .task import TaskSpec
 
 MAX_EPISODE_SIM_SECONDS = 240.0
-GRASP_TCP_MIN = 0.010          # m: never push the fingertips lower than this above the table for a searched grasp
+GRASP_TCP_MIN = 0.012          # m: never push the fingertips lower than this above the table for a searched grasp
+HOVER_MIN = 0.05              # m: carry a held opening at least this far above the post before inserting
+FELL = 0.02                   # m: a placed object this much lower than where it was let go has fallen
 HELD_SOURCE_RADIUS = 0.15      # m: keypoints a stage moves as held are attached at grasp if this close to the fingers
 
 
@@ -115,6 +117,7 @@ class Pipeline:
         self.library = library
         self._infos: list[dict] = []
         self._recipes, self._current = None, 0
+        self._released: dict = {}      # held keypoints and where they were let go, until checked
         self._reobserved = False       # held offset keypoints already looked at again for the current grasp
         self._stage_start = 0          # recipe index where the current scene stage began (resume point for regrounds)
         self._plan_params = None
@@ -259,7 +262,73 @@ class Pipeline:
                 kp = self.store.kps.get(c.target)
                 if kp is not None and kp.axis is not None and c.target in g.measured:
                     yaw(c.target, 0.0, c.stage, override=False)
+        # the point that is inserted is the point to hover over the post (not the handle the object is held by)
+        for src, dst in pairs:
+            for c in recipe.controllers:
+                if c.type == "PosAlign" and c.target == dst and c.source != src and c.source in self.store.held \
+                        and src in self.store.held:
+                    c.source = src
+        # a top-down gripper stays pointing down while it moves a held object, even if the plan forgot to say so
+        for st in {c.stage for c in recipe.controllers if c.type in ("PosAlign", "Insert") and c.source in self.store.held}:
+            if not any(c.type == "AxisAlign" and c.stage == st for c in recipe.controllers):
+                recipe.controllers.append(ControllerSpec(type="AxisAlign", source="eef_z", target="world_z",
+                                                         param="geo_down", priority=2, stage=st))
+                values["geo_down"] = 180.0
+        # carry up first, then across: at low height the held object would hit the post / the object it goes onto
+        zs = [c for c in recipe.controllers if c.type == "PosAlign" and c.axis == "z" and c.stage == 0
+              and c.source in self.store.held and c.target not in ("eef_tcp", c.source) and c.target in self.store.kps]
+        if zs and not any(c.type in ("Insert", "Force", "Gripper") and c.stage == 0 for c in recipe.controllers):
+            c = zs[0]
+            if (c.source, c.target) in pairs:
+                values[c.param] = max(values[c.param], HOVER_MIN)
+            s = self.env.state()
+            src, dst = self.store.snapshot([c.source], s)[c.source].pos, self.store.kps[c.target].pos
+            if src[2] < dst[2] + values[c.param] - 0.01 and np.linalg.norm(src[:2] - dst[:2]) > 0.06:
+                for x in recipe.controllers:
+                    x.stage += 1
+                recipe.controllers += [c.model_copy(update={"stage": 0})] + [
+                    x.model_copy(update={"stage": 0}) for x in recipe.controllers if x.type == "AxisAlign" and x.stage == 1]
         return recipe, values
+
+    def _verify_release(self, recipes, i: int) -> str | None:
+        """After a contact placement or insertion was released: is the object still where it was let go? Looked at with
+        depth, from home if the arm hides it. Returns what went wrong, or None (also when it cannot be seen)."""
+        rel, self._released = self._released, {}
+        if not rel or not self.cfg["pipeline"].get("verify_release", True) or not isinstance(self.grounder, VisionGrounder):
+            return None
+        stages = self._stages(recipes)
+        before = [c for k, r in enumerate(recipes.recipes) if k <= i and stages[k] == stages[i] for c in r.controllers]
+        inserted = any(c.type == "Insert" for c in before)
+        if not inserted and not any(c.type == "Force" for c in before):
+            return None                                        # dropped on purpose (into a box): nothing to compare
+        for n, pos in rel.items():
+            if n not in self._grasp_names(recipes):
+                continue
+            # with the hand over the place the view of it is not reliable: move away before looking
+            over = np.linalg.norm(self.env.state().tcp_pos[:2] - pos[:2]) < 0.06
+            z = None if over else self._surface_at(pos[:2], pos[2] + 0.03)
+            if z is None:
+                self.runtime.go_home()
+                z = self._surface_at(pos[:2], pos[2] + 0.03)
+            if z is None:
+                continue
+            if inserted and z < 0.01:
+                return f"after release, nothing is at the place where '{n}' was inserted (it came off)"
+            if not inserted and z < pos[2] - FELL:
+                return (f"after release, '{n}' is not where it was placed: the surface there is {1000 * (pos[2] - z):.0f} mm "
+                        "lower (it fell)")
+        return None
+
+    def _surface_at(self, xy, below: float, r: float = 0.012) -> float | None:
+        obs = self._without_arm(self.env.render("scene"))
+        if obs.depth is None:
+            return None
+        h, w = obs.depth.shape
+        vs, us = np.mgrid[0:h, 0:w]
+        p = points_world(obs, us.ravel(), vs.ravel())[obs.depth.ravel() > 0]
+        # what is higher than the object can be is the arm, in front of the place
+        near = p[(np.linalg.norm(p[:, :2] - np.asarray(xy), axis=1) < r) & (p[:, 2] < below)]
+        return float(np.percentile(near[:, 2], 80)) if len(near) >= 10 else None
 
     def _wrist_refine(self, recipe) -> None:
         """Coarse-to-fine grounding: when the gripper is about to reach for a keypoint and already hovers near it,
@@ -331,6 +400,8 @@ class Pipeline:
             # when farther from the fingers (the centre of a ring held by its handle): attach them too
             self.store.on_grasp([k for k in self._held_sources() if k in self.store.kps], s, radius=HELD_SOURCE_RADIUS)
         elif "open" in actions:
+            s = self.env.state()
+            self._released = {n: k.pos.copy() for n, k in self.store.snapshot(list(self.store.held), s).items()}
             self.store.on_release(self.env.state())
             self._reobserved = False
 
@@ -513,7 +584,8 @@ class Pipeline:
             values = ParameterSetter.values_for(params, sid)
             recipe, values = self._apply_geometry(recipe, recipes, values)
             script = compile_subtask(recipe, name, values)
-            req_names = [k.name for k in recipe.keypoints if k.name in self.store.kps]
+            req_names = [k for k in dict.fromkeys([k.name for k in recipe.keypoints] + list(referenced_keypoints(recipe.controllers)))
+                         if k in self.store.kps]
             for attempt in range(1 + pc["max_subtask_retries"]):
                 if self.env.state().t - self._t_start > MAX_EPISODE_SIM_SECONDS:
                     return "episode time budget exhausted"
@@ -536,6 +608,13 @@ class Pipeline:
                 self._final_ok[sid] = verdict.ok
                 if verdict.ok:
                     self.res.subtasks_ok += 1
+                    if self._released:
+                        fell = self._verify_release(recipes, i)
+                        if fell:
+                            self.emit({"type": "status", "text": fell})
+                            self.res.subtask_log[-1]["verdict"] = fell
+                            self._final_ok[sid] = False
+                            return fell
                     self._reobserve_held(recipes)
                     break
                 if attempt < pc["max_subtask_retries"] and out.reason == "timeout":
