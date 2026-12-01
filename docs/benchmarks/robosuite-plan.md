@@ -322,7 +322,7 @@ slanted view's side face biased it 10-16 mm sideways). Stand-in checks after the
 
 Restack planning ($0, not yet seen by live Claude): two deterministic plan checks before anything moves: a gripper sent to a second
 object while holding the first; an object put down where it was picked up, or on the object that stands on it. At most two rounds;
-the reason goes back to the planner. On 543 saved plans (v3, v4, v6b, v7) they fire 7 times, all restack: both v7
+the reason goes back to the planner. On 544 saved plans (v3, v4, v6b, v7) they fire 7 times, all restack: both v7
 failures, one v4 failure, and 4 plans of episodes that ended solved; the two of those that were read had grabbed the lower cube.
 Regression: v7-check stack replays 159/165 (v7's own code 59/60; the check fired 0 times in the 6 replays inspected),
 lift and nut 15/15, new tasks 10/10 each in the stand-in check, 118 tests.
