@@ -8,10 +8,10 @@ BIAS_SECONDS = 0.2      # average the wrist force at the start of the stage (too
 SPEED = 0.10            # m/s along the sweep
 LAG_MAX = 0.02          # m: the sweep waits for a tool that falls further behind than this
 CONTACT_SPEED = 0.02    # m/s down until the tool touches
+FAST_DOWN, SLOW_BELOW = 0.10, 0.03     # m/s down while still this high (m) above the table
 PRESS_GAIN = 0.0006     # m/s per N of force error while pressing
 PRESS_V = 0.02          # m/s: fastest height correction while pressing
 EDGE = 0.010            # m: overlap of the tool past the edge of the area and between passes
-CONTACT_TIMEOUT = 8.0   # s without touching anything: give the surface up as out of reach
 
 
 def coverage_path(region: np.ndarray, long_dir: np.ndarray, tool: tuple[float, float]) -> np.ndarray:
@@ -49,7 +49,7 @@ class Wipe(Controller):
     def __init__(self, target: str, force: float, priority: int = 1, stage: int = 0):
         self.target, self.force = target, float(force)
         self.priority, self.stage = priority, stage
-        self._path = None
+        self._path, self._started, self._i, self._where = None, False, 0, ""
 
     def on_stage_start(self, ctx: Context) -> None:
         kp = ctx.keypoints[self.target]
@@ -74,11 +74,12 @@ class Wipe(Controller):
                 self._bias = float(np.mean(self._acc))
             return None
         push = max(0.0, float(s.wrench[2]) - self._bias)
+        self._where = f", tool at {np.round(s.tcp_pos, 3).tolist()} (yaw {np.degrees(np.arctan2(s.tcp_rot[1, 1], s.tcp_rot[0, 1])):.0f}), next {np.round(self._ref, 3).tolist()}, push {push:.0f} N"
         over = np.linalg.norm(self._path[0] - s.tcp_pos[:2]) < 0.008
         if not self._started:                                # above the first point, then down onto it
             vz = 0.0
             if over or self._touch:
-                vz = -CONTACT_SPEED
+                vz = -CONTACT_SPEED if s.tcp_pos[2] < SLOW_BELOW else -FAST_DOWN
                 self._touch = self._touch or push > 0.5 * self.force
                 if self._touch:
                     vz = float(np.clip(PRESS_GAIN * (push - self.force), -PRESS_V, PRESS_V))
@@ -107,4 +108,7 @@ class Wipe(Controller):
         return self._done
 
     def describe(self) -> str:
-        return f"Wipe({self.target}, press={self.force:.0f} N)"
+        at = ""
+        if self._path is not None:
+            at = (", not down on it yet" if not self._started else f", at point {self._i + 1} of {len(self._path)}") + self._where
+        return f"Wipe({self.target}, press={self.force:.0f} N{at})"

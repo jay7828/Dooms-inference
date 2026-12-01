@@ -272,3 +272,31 @@ the fingers. New: after a contact placement or insertion, look from a clear posi
 | fault injection: cube knocked off after release, check off / on | 0/20 / 20/20 |
 | same, no fault: solved / false alarms | 19/20 / 0 |
 | own scenes, scripted | see commit; 346/350 at v6 too |
+
+## v7 check run (2026-12-01, tag bench-robosuite-v7, live Claude, 15 new episodes per task, $10.03; a check, not the public score)
+
+lift 15/15, stack 15/15, restack 13/15, nut 15/15; 4-task mean 96.7%, 7-task mean 55.2% (3 tasks not attempted = 0).
+Both restack failures began with the plan: ep1 moved to the red cube while still holding the green one, ep8 put green
+back on red. Spend since the cap message: about $128.
+
+## Seven tasks (2026-12-01, branch feat/seven-tasks, $0: no model calls; NOT a benchmark result)
+
+Built: `Wipe` (area measured from the image, pressed sweep, look again and re-wipe), two-arm adapter / runtime / store /
+pipeline, per-arm controllers, bar measurement, re-measuring a held bar before the other hand takes it, slanted approach
+to a held object. Single-arm controller doc and skill schema are byte-identical to v7.
+
+End-to-end check with a stand-in for the model (hand-written plans, true features + pixel noise; `plan_check.py`):
+
+| Task | 0 px | 3 px | 6 px |
+|---|---|---|---|
+| spill_wipe | 30/30 (before the last fix) | 40/40 | 40/40 |
+| two_arm_lift | 30/30 | 30/30 | 30/30 |
+| two_arm_handover | 29/30 | 28/30 | 25/30 |
+
+Before the last wipe fix (slow descent ran into the time limit) the 3 px wipe check gave 59/60.
+Regression: v7-check replays lift, stack, nut 15/15 each; public-v4 nut 37/37; public-v4 stack 96 and 95 of 100 (v7's own
+code the same day: 95 and 97); scripted insertion 20/20; 115 tests. Restack cannot be replayed faithfully.
+
+To disclose: the two-arm controller doc and robot spec give generic handover guidance (which end to present, slanted
+approach) and the wiping spec says what a wipe plan looks like; written after reading these tasks' CaP-X prompts and
+oracle code, and while developing on these tasks' scenes. Nothing here shows that Claude writes such plans.
