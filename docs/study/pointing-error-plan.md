@@ -51,3 +51,15 @@ Gate 3's test is computed on the 100 episodes. No code change at the interim che
 ## Result of Gate 1 (2026-12-02, 2:10 AM): FAIL
 2800 episodes, no crashes. At 4 px ON is significantly better on 2 of 6 tasks (handover 40/40 vs 25/40, nut 37/40 vs 25/40; Holm p < 0.02);
 the rule needed 3. Not worse at 0 px anywhere. The paid steps were not started. Full output: pointing-error-results.txt.
+
+## Result of amendment 2, sensor errors (2026-12-02): 1920 episodes, no crashes
+Mean of 6 tasks at 4 px, ON/OFF: no sensor error 98.8/87.5%, depth 2 mm 98.3/80.4%, depth 5 mm 96.7/77.5%,
+camera 0.5 deg + 5 mm 95.4/82.5%, camera 1 deg + 10 mm 73.3/65.0%.
+- Depth noise: ON vs OFF significant on nut and handover only (as in the main study). ON not significantly below its noise-free cells.
+- Camera 0.5 deg + 5 mm: significant on nut only; handover ON falls from 40/40 to 31/40.
+- Camera 1 deg + 10 mm: ON vs OFF significant on no task; ON falls on nut (17/40), two-arm lift (25/40) and handover (18/40).
+  The geometry measures in the wrong frame, so it cannot correct a calibration error.
+- Cubes: no significant ON/OFF difference in any condition.
+- Choices made at analysis time (the amendment only said "compared"): Fisher two-sided, Holm over 6 tasks within each comparison.
+- Depth noise is independent per pixel, which fits average away; real sensors have correlated errors. The camera error is constant per episode.
+- Gate 1 is unaffected (FAIL). Full output: sensor-error-results.txt (scripts/capgym/sensor_error_analysis.py).
