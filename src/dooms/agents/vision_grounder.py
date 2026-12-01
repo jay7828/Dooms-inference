@@ -35,6 +35,7 @@ class VisionGrounder(Agent):
         self.grasp_measured: set[str] = set()   # ... by the grasp search: their axis is the pad direction
         self.wipe_names: set[str] = set()       # areas to wipe (set by the pipeline): their whole extent is measured
         self.max_open, self.finger = 0.08, None
+        self.bars = False              # two arms: a grasp point is centred on the narrow part (handle, bar) it was pointed at
         self.geometric = True          # centre-type keypoints: the model picks the face, depth measures its centre
         self.table_repoints = 0        # points re-asked because they landed on the bare table
 
@@ -81,6 +82,14 @@ class VisionGrounder(Agent):
                 raise GroundingError(f"{r.name}: nothing there looks different from the bare surface")
             self.measured.add(r.name)
             return Keypoint(r.name, np.array([*got[0].mean(axis=0), 0.0]), np.array([0.0, 0.0, 1.0]), region=got[0], colour=got[1])
+        if self.bars:
+            g = geometry.bar_point(obs, kp.pos, (u, v), max_width=self.max_open - 0.01) if r.name in self.grasp_names and obs.depth is not None else None
+            if g is None:
+                if r.name not in self.grasp_names or obs.depth is None:
+                    return kp
+                raise GroundingError(f"{r.name}: there is no narrow part (handle, bar) at the pointed place that fits the gripper")
+            self.measured.add(r.name)
+            return Keypoint(r.name, g[0], np.array([0.0, 0.0, 1.0]), g[1], 180.0)
         if obs.depth is None or (_about_table(r) and r.name not in self.grasp_names):
             return kp
         up, new = np.array([0.0, 0.0, 1.0]), None

@@ -90,6 +90,22 @@ def make_task(name: str, instruction: str, keypoints: dict[str, str] | None = No
                     scene_context=SCENE_CONTEXT, success=[])
 
 
+def make_env(env_class: str, *a, **k) -> "CapxRobosuiteEnv":
+    """The adapter for a CaP-X environment class (one arm or two)."""
+    if env_class.rsplit(".", 1)[1] in ("RobosuiteTwoArmLiftEnv", "RobosuiteHandoverEnv"):
+        from .capx_two_arm import CapxTwoArmEnv
+        return CapxTwoArmEnv(env_class, *a, **k)
+    return CapxRobosuiteEnv(env_class, *a, **k)
+
+
+def make_pipeline(env, *a, **k):
+    if env.profile.arms == 2:
+        from ..pipeline_two_arm import TwoArmPipeline
+        return TwoArmPipeline(env, *a, **k)
+    from ..pipeline import Pipeline
+    return Pipeline(env, *a, **k)
+
+
 class CapxRobosuiteEnv(SimEnv, RobotInterface):
     def __init__(self, env_class: str, task: TaskSpec, cfg: dict, max_steps: int, privileged: bool = False,
                  dev_ground_truth: bool = False, perturb: str = "none"):

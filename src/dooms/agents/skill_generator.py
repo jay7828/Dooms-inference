@@ -7,7 +7,7 @@ from ..llm.schemas import Decomposition, KeypointRequest, ParamSpec, SkillPlan, 
 from ..skills import NAME_RE, Skill, SkillLibrary, generalize, instantiate
 from .base import Agent
 
-EEF_VECTORS = {"eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis", "world_x", "world_y", "world_z"}
+EEF_VECTORS = {"eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis", "world_x", "world_y", "world_z", "reach_in_0", "reach_in_1"}
 UNIT = {"PosAlign": "m", "AxisAlign": "deg", "YawAlign": "deg", "Force": "N", "Insert": "m", "Gripper": "m", "Wipe": "N"}
 
 
@@ -29,7 +29,7 @@ class SkillGenerator(Agent):
         text = (f"Instruction: {instruction}\n\nSubtasks:\n{st}\n\nScene keypoint vocabulary "
                 f"(known keypoints you can use directly; each also has a <name>_normal surface-normal vector). You may also "
                 f"DEFINE new keypoints for places/things not listed:\n{kp}\n\n{lib_text}\n\n"
-                f"{controller_doc(self.robot.max_width, self.robot.force_sensor, self.robot.tool is not None)}")
+                f"{controller_doc(self.robot.max_width, self.robot.force_sensor, self.robot.tool is not None, self.robot.arms)}")
         if failure_context:
             text += f"\nFAILURE CONTEXT: {failure_context}\n"
         kw = dict(allow_force=self.robot.force_sensor, tool=self.robot.tool is not None)
@@ -155,18 +155,19 @@ class SkillGenerator(Agent):
                                 "of one of your choices (a definition anywhere in the plan counts for all subtasks; "
                                 "it works for reused skills too) with a precise description of what to point at, e.g. "
                                 "'an empty spot on the table to the right of the box'.")
-                    if c.type == "YawAlign" and n not in ("eef_y", "eef_y_axis") and not (n or "").endswith("_axis") and "__to__" not in (n or ""):
+                    if c.type == "YawAlign" and n not in ("eef_y", "eef_y_axis") and not (n or "").endswith("_axis") and "__to__" not in (n or "") \
+                            and not (n in ("world_x", "world_y") and "__to__" in (c.source or "")):
                         raise ValueError(f"subtask {rec.subtask_id}: YawAlign source must be eef_y and target <keypoint>_axis")
                     if c.type == "AxisAlign" and n not in EEF_VECTORS and not (n or "").endswith(("_normal", "_norm")) and "__to__" not in (n or ""):
                         raise ValueError(f"subtask {rec.subtask_id}: AxisAlign vectors must be eef_z or <keypoint>_normal")
             motion = ("PosAlign", "AxisAlign", "YawAlign", "Force", "Insert")
             for g in (c for c in rec.controllers if c.type == "Gripper" and c.action == "close"):
-                if any(c.type in motion and c.stage == g.stage for c in rec.controllers):
+                if any(c.type in motion and c.stage == g.stage and c.arm == g.arm for c in rec.controllers):
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper(close) is in the same stage as motion controllers, so the "
                                      "fingers would close during the motion. Put the motion in stage 0 and Gripper(close) in stage 1.")
             for c in rec.controllers:
                 if c.type == "PosAlign" and c.source == "eef_tcp" and c.target == "eef_tcp" and c.axis == "z" and c.stage == 0 \
-                        and any(g.action == "open" and g.stage == 0 for g in rec.controllers if g.type == "Gripper"):
+                        and any(g.action == "open" and g.stage == 0 and g.arm == c.arm for g in rec.controllers if g.type == "Gripper"):
                     raise ValueError(f"subtask {rec.subtask_id}: retracting in the same stage as Gripper(open) would drag the object "
                                      "along. Open in stage 0, retract in stage 1.")
             # repair: request exactly the object keypoints the controllers reference; declare undeclared params

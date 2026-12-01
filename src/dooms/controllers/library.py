@@ -89,7 +89,26 @@ Wipe(target, f)
 """
 
 
-def controller_doc(max_width: float = 0.08, force_sensor: bool = True, tool: bool = False) -> str:
+TWO_ARM_DOC = """
+TWO ARMS: every controller has a field `arm` (0 or 1): which arm moves, opens or closes. eef_tcp, eef_x, eef_y, eef_z
+mean THAT arm's hand. Controllers of both arms in the same stage run at the same time (so both hands can close, lift or
+move together). An arm without controllers in a stage stays where it is and keeps its grip.
+- Two hands lifting one object: both grasp (same subtask or one after the other), then ONE stage with
+  PosAlign(eef_tcp, eef_tcp, z, o_z) for arm 0 AND for arm 1 with the same value.
+- Known point `arms_midpoint`: on the table plane (z = 0) halfway between the two bases; no need to see it.
+- Handover of a long object (a tool with a handle): define one keypoint where the giving arm grips and another near
+  the FREE END of the same handle where the receiving arm will grip (both on the handle, at least 7 cm apart). Steps:
+  giving arm grasps and lifts; carries its held grip point to arms_midpoint (x offset about 0.06 m back toward its own
+  base, z offset = the handover height) while turning the free end toward the receiving arm with
+  YawAlign(<grip>__to__<free_end>, world_x, o_yaw): 0 deg points it along +x (toward arm 1), 180 deg along -x (toward
+  arm 0); receiving arm moves to hover at the free-end keypoint (it travels with the held object); receiving arm
+  moves in and closes; giving arm opens and, in a later stage, rises 0.15 m; the receiving arm keeps holding.
+- A hand that reaches for something the other hand holds comes in slanted: AxisAlign(eef_z, reach_in_1, 0) for arm 1,
+  AxisAlign(eef_z, reach_in_0, 0) for arm 0 (45 deg down and toward the other arm), instead of straight down.
+"""
+
+
+def controller_doc(max_width: float = 0.08, force_sensor: bool = True, tool: bool = False, arms: int = 1) -> str:
     """CONTROLLER_LIBRARY_DOC for one robot: its gripper opening, without the Force controller if it has no sensor, and
     with Wipe instead of Insert and Gripper if it carries a fixed wiping tool."""
     doc = CONTROLLER_LIBRARY_DOC
@@ -101,7 +120,7 @@ def controller_doc(max_width: float = 0.08, force_sensor: bool = True, tool: boo
         a, b = doc.index(_FORCE_DOC_START), doc.index(_GRIPPER_DOC_START)
         doc = doc[:a] + ("Force: NOT AVAILABLE on this robot (no force sensor). Lower onto surfaces with a small PosAlign "
                          "z offset instead.\n\n") + doc[b:]
-    return doc.replace("{max_width}", f"{max_width:g}")
+    return doc.replace("{max_width}", f"{max_width:g}") + (TWO_ARM_DOC if arms == 2 else "")
 
 
 def build_controller(spec, values: dict[str, float]) -> Controller:
@@ -140,7 +159,7 @@ def _build(spec, values: dict[str, float]) -> Controller:
 
 
 NON_KEYPOINT_NAMES = {"eef_tcp", "eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis",
-                      "world_x", "world_y", "world_z", "x", "y", "z"}
+                      "world_x", "world_y", "world_z", "x", "y", "z", "reach_in_0", "reach_in_1"}
 VECTOR_SUFFIXES = ("_normal", "_norm", "_axis")
 
 

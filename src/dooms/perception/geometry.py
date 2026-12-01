@@ -293,3 +293,79 @@ def stain_region(obs: RGBDObservation, u: float, v: float, like: np.ndarray | No
         return None
     vy, vx = np.nonzero(mask)
     return to_plane(obs, np.stack([vx, vy], 1).astype(float), 0.0), like
+
+
+BAR_END = 0.018          # m: grip a bar at least this far from its end
+
+
+BAR_SEED_PX = 14         # px: the pointed pixel may miss the bar by this much
+
+
+def bar_point(obs: RGBDObservation, p: np.ndarray, uv=None, radius: float = 0.055, tol: float = 0.015, max_width: float = 0.07):
+    """(point, axis) on the narrow part (a handle, a bar) at the pointed 3D point `p`: centred across the bar, at its top
+    surface; `axis` runs along it. None if there is no elongated narrow piece there."""
+    if obs.depth is None:
+        return None
+    h, w = obs.depth.shape
+    vs, us = np.mgrid[0:h, 0:w]
+    q = points_world(obs, us.ravel(), vs.ravel())
+    z = np.where(obs.depth.ravel() > 0, q[:, 2], -1.0)
+    if uv is not None:                                       # pointed at in the image: nearest raised pixel of an object
+        solid = (z > 2 * MIN_H) & (z < MAX_H)
+        e = (us.ravel() - uv[0]) ** 2 + (vs.ravel() - uv[1]) ** 2
+        k = int(np.argmin(np.where(solid, e, 1e9)))
+        if not solid[k] or e[k] > BAR_SEED_PX ** 2:
+            return None
+        p = q[k]
+    else:                                                    # tracked in space: nearest surface (3D: an arm overhead is not near)
+        e = np.linalg.norm(q - p, axis=1)
+        solid = (z > 2 * MIN_H) & (e < 0.10)
+        k = int(np.argmin(np.where(solid, e, 9.0)))
+        if not solid[k] or e[k] > 0.04:
+            return None
+        p = q[k]
+    d = np.linalg.norm(q[:, :2] - p[:2], axis=1)
+    m = (solid & (np.abs(z - p[2]) < tol) & (d < radius)).reshape(h, w)
+    _, lab = cv2.connectedComponents(m.astype(np.uint8))
+    k = int(np.argmin(np.where(m.ravel(), d, 9.0)))
+    m = (lab == lab.ravel()[k]).ravel() & m.ravel()
+    xy = q[m][:, :2]
+    if len(xy) < 8:
+        return None
+    axis, width = None, 9.0
+    for _ in range(3):                                       # the bar runs across its narrowest cut through p
+        cuts = []
+        for th in np.arange(0.0, np.pi, np.pi / 36):
+            a = np.array([np.cos(th), np.sin(th)])
+            r = xy - p[:2]
+            cut = np.abs(r @ a) < 0.012
+            if cut.sum() >= 4:
+                s = r[cut] @ np.array([-a[1], a[0]])
+                cuts.append((float(np.percentile(s, 97) - np.percentile(s, 3)), th, float(np.percentile(s, 97) + np.percentile(s, 3)) / 2))
+        if len(cuts) < 18:
+            return None
+        w0 = min(c[0] for c in cuts)
+        near = [c for c in cuts if c[0] < w0 + 0.003]        # directions are 180 deg periodic: average on the double angle
+        th = 0.5 * np.angle(np.mean([np.exp(2j * c[1]) for c in near]))
+        axis = np.array([np.cos(th), np.sin(th)])
+        side = np.array([-axis[1], axis[0]])
+        r = xy - p[:2]
+        cut = np.abs(r @ axis) < 0.012
+        if cut.sum() < 4:
+            return None
+        lo, hi = np.percentile(r[cut] @ side, [3, 97])
+        width = float(hi - lo)
+        p = np.array([*(p[:2] + side * (lo + hi) / 2), p[2]])
+        strip = np.abs((xy - p[:2]) @ side) < width / 2 + 0.004
+        along = (xy[strip] - p[:2]) @ axis                   # not closer than BAR_END to an end of the bar
+        a0, a1 = float(along.min()) + BAR_END, float(along.max()) - BAR_END
+        if a1 - a0 < -0.5 * BAR_END or along.max() - along.min() < 1.2 * width:
+            return None                                      # as wide as it is long: not a bar
+        if a0 < a1:
+            p = np.array([*(p[:2] + axis * float(np.clip(0.0, a0, a1))), p[2]])
+    cut = np.abs((xy - p[:2]) @ axis) < 0.012
+    if cut.sum() < 4:
+        return None
+    if width > max_width:
+        return None
+    return np.array([*p[:2], float(np.median(q[m][cut][:, 2]))]), np.array([*axis, 0.0])

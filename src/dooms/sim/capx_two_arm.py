@@ -99,6 +99,13 @@ class ArmView(RobotInterface):
 
 class CapxTwoArmEnv(CapxRobosuiteEnv):
     # ------------------------------------------------ set-up
+    def __init__(self, env_class, task, *a, **k):
+        super().__init__(env_class, task, *a, **k)
+        self.task = task.model_copy(update={"scene_context": (
+            f"Two arms. Arm 0's base is at x=0, y=0; arm 1's base is at x={self.base1[0]:.2f}, y={self.base1[1]:.2f}, facing arm 0 "
+            "(both mounted about 0.11 m above the table). x points from arm 0 to arm 1, z up, table top at z=0. "
+            "Each gripper opens to at most 8.0 cm.")})
+
     def _bind(self) -> None:
         super()._bind()
         if not hasattr(self, "arms"):

@@ -20,10 +20,13 @@ class TwoArmStore(KeypointStore):
         super().__init__()
         self.arms = arms                         # name -> {arm: (offset, normal)} in that arm's tcp frame
         self._hold: dict[str, dict[int, tuple[np.ndarray, np.ndarray]]] = {}
+        self._axes: dict[tuple[str, int], np.ndarray] = {}
+        self.fixed: dict[str, Keypoint] = {}     # known points that are never grounded and never held
 
     def clear(self) -> None:
         super().clear()
         self._hold.clear()
+        self.kps.update(self.fixed)
 
     def holders(self, name: str) -> list[int]:
         return sorted(self._hold.get(name, {}))
@@ -38,13 +41,11 @@ class TwoArmStore(KeypointStore):
         return self.kps[name]
 
     def _axis_now(self, name, arm, st):
-        a = self._axes.get((name, arm)) if hasattr(self, "_axes") else None
+        a = self._axes.get((name, arm))
         return None if a is None else st.tcp_rot @ a
 
     def grasp(self, arm: int, names, radius: float) -> None:
         st = self.arms[arm].state()
-        if not hasattr(self, "_axes"):
-            self._axes = {}
         for n in names:
             kp = self._now(n)
             if arm in self._hold.get(n, {}) or np.linalg.norm(kp.pos - st.tcp_pos) >= radius:
@@ -54,6 +55,15 @@ class TwoArmStore(KeypointStore):
             if kp.axis is not None:
                 self._axes[(n, arm)] = st.tcp_rot.T @ kp.axis
             self.held[n] = self._hold[n][arm]
+
+    def reattach(self, name: str, pos, s=None) -> float:
+        """A held keypoint was seen again at `pos`: correct its offset from the hand(s) holding it."""
+        old = self._now(name).pos
+        for arm in self._hold[name]:
+            st = self.arms[arm].state()
+            self._hold[name][arm] = (st.tcp_rot.T @ (np.asarray(pos, float) - st.tcp_pos), self._hold[name][arm][1])
+            self.held[name] = self._hold[name][arm]
+        return float(np.linalg.norm(np.asarray(pos) - old))
 
     def release(self, arm: int) -> None:
         for n in [k for k, h in self._hold.items() if arm in h]:
@@ -153,7 +163,7 @@ class TwoArmRuntime(Runtime):
         def result(ok, why):
             w = [a.state().gripper_width for a in self.arms]
             res = SubtaskResult(script.subtask_id, script.name, ok, why, self.robot.state().t - t0, done_n, w[0])
-            res.widths = w
+            res.widths = tuple(w)
             return res
 
         for stage in script.stages:

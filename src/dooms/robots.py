@@ -116,6 +116,11 @@ FRANKA_WIPER = replace(FRANKA, id="franka_wiper", label="Franka Panda with a wip
 
 # Two Frankas facing each other; every controller says which arm it moves.
 FRANKA_TWO_ARM = replace(FRANKA, id="franka_two_arm", label="Two Franka Pandas", scenes=(), arms=2,
+                         prompt_subs=(
+                             ("A single-arm robot with a parallel-jaw\ngripper works at a table", "A robot with TWO ARMS (arm 0 and\narm 1, each with a parallel-jaw gripper, facing each other) works at a table"),
+                             ("The robot only has a parallel-jaw gripper that works top-down.", "Each arm only has a parallel-jaw gripper. Say in every subtask name and\ndescription WHICH ARM acts ('Arm 0: ...', 'Arm 1: ...', 'Both arms: ...')."),
+                             ("4 to 8 subtasks.", "3 to 9 subtasks."),
+                         ),
                          spec_file="robot_spec_two_arm.md", pipeline={"wrist_refine": False},
                          exec={"max_subtask_seconds": 20.0, "max_lin_speed": 0.20, "max_ang_speed": 0.8})
 

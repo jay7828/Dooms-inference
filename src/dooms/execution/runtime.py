@@ -28,6 +28,7 @@ class SubtaskResult:
     sim_seconds: float
     stages_done: int
     gripper_width: float = 0.0
+    widths: tuple = ()             # both grippers of a two-armed robot
 
 
 class Runtime:
