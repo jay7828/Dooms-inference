@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import numpy as np
 
-from .agents.vision_grounder import VisionGrounder
+from .agents.vision_grounder import GroundingError, VisionGrounder
 from .controllers.base import Keypoint
 from .execution.two_arm import TwoArmRuntime, TwoArmStore
 from .llm.schemas import ControllerSpec
 from .monitor import Monitor, Verdict
-from .perception.geometry import bar_point
+from .perception.geometry import bar_point, handle_section
 from .pipeline import Pipeline
 
 MIDPOINT = "arms_midpoint"
@@ -17,6 +17,7 @@ VOCABULARY = {MIDPOINT: "the point on the table plane (z = 0) halfway between th
 SAME_OBJECT = 0.30             # m: points of a grasped object the plan uses later are attached up to this far from the hand
 GIVE_BACK = (0.05, 0.12)       # m: the giving hand stays this far on its own side of the point between the arms
 GIVE_HEIGHT = (0.22, 0.32)     # m above the table plane
+TAKE_AT, HAND_GAP, HEAD_ROOM = 0.020, 0.068, 0.060     # m: receiving hand from the free end; between hands; hand to head
 RELOOK_MAX = 0.06              # m: a re-measured held point further off than this is something else
 RAISED = 0.05                  # m: a held object this much higher than where it was seen is in the air
 LOW_TOP = 0.08                 # m: a part whose top is lower than this stands or lies on the table
@@ -146,6 +147,44 @@ class TwoArmPipeline(Pipeline):
         kp = self.store.kps.get(name)
         return kp is not None and bool(self.store.holders(name)) and self.store._now(name).pos[2] > kp.pos[2] + RAISED
 
+    @staticmethod
+    def _handover_pair(recipes) -> tuple[str, str] | None:
+        """(grip, take): one arm closes on `grip`, then the other closes on `take`, then the first opens."""
+        closed: list[tuple[int, str]] = []
+        for r in recipes.recipes:
+            for c in sorted((c for c in r.controllers if c.type == "Gripper"), key=lambda c: c.stage):
+                if c.action == "close":
+                    t = next((x.target for x in r.controllers if x.type == "PosAlign" and x.source == "eef_tcp" and x.arm == c.arm
+                              and x.target not in ("eef_tcp", MIDPOINT)), None)
+                    if t:
+                        closed.append((c.arm, t))
+                elif c.action == "open" and len(closed) == 2 and closed[0][0] == c.arm != closed[1][0] and closed[0][1] != closed[1][1]:
+                    return closed[0][1], closed[1][1]
+        return None
+
+    def _ground_plan(self, recipes, tag: str, names=None) -> None:
+        pair = self._handover_pair(recipes) if isinstance(self.grounder, VisionGrounder) else None
+        todo = pair is not None and any(n not in self.store.kps and (names is None or n in names) for n in pair)
+        self.grounder.pair_names = set(pair) if todo else set()
+        super()._ground_plan(recipes, tag, names)
+        if not todo or any(n not in self.store.kps for n in pair):
+            return
+        # the model says which object; depth says where its handle and its free end are (a model mixes up the two ends of a
+        # tool). The receiving hand gets the free end; the giving hand grips as far from it as the head's room allows.
+        obs = self.env.render("scene")
+        uv = next((self.grounder.last_pixels[n] for n in pair if n in self.grounder.last_pixels), None)
+        got = None if uv is None or obs.depth is None else handle_section(obs, uv)
+        if got is None:
+            raise GroundingError(f"{pair[0]}, {pair[1]}: the object pointed at has no handle that can be measured")
+        inner, free = got
+        length = float(np.linalg.norm((inner - free)[:2]))
+        axis = np.array([*((inner - free)[:2] / length), 0.0])
+        slope = float((inner[2] - free[2]) / length)
+        up = np.array([0.0, 0.0, 1.0])
+        for n, d in ((pair[0], max(HAND_GAP + TAKE_AT, length - HEAD_ROOM)), (pair[1], TAKE_AT)):
+            self.store.kps[n] = Keypoint(n, free + axis * d + up * slope * d, up, axis, 180.0)
+            self.grounder.measured.add(n)
+
     # ------------------------------------------------ geometry
     def _apply_geometry(self, recipe, recipes, values: dict) -> tuple:
         """What was measured decides how a bar is gripped: fingers across it, at a safe depth; and a hand that reaches for
@@ -193,6 +232,10 @@ class TwoArmPipeline(Pipeline):
                     values[c.param] = (max(LOW_TCP - top, -REACH_DOWN) if top < LOW_TOP
                                        else float(np.clip(values[c.param], *BAR_DEPTH)))
         self._face_receiver(recipe, recipes, values)
+        for c in recipe.controllers:
+            if c.type == "AxisAlign" and str(c.target).startswith("reach_in_"):
+                c.target, c.param = f"reach_in_{c.arm}", "geo_reach"      # it names a direction to point in: the angle is 0
+                values["geo_reach"] = 0.0
         # an arm moving what it holds keeps its hand pointing down, unless the plan says otherwise
         for arm, st in {(c.arm, c.stage) for c in recipe.controllers if c.type == "PosAlign"}:
             if any(c.type == "AxisAlign" and c.arm == arm and c.stage == st and c.source == "eef_z" for c in recipe.controllers):

@@ -53,11 +53,15 @@ PLANS = {
 }
 
 
+SWAPPED: set[str] = set()
+
+
 def sloppy(task: str) -> None:
     """The mistakes Claude made in the handover smoke test: wrong side of the midpoint, wrong vector turned, one wait height."""
     kps, steps, vals = PLANS[task]
     if task == "two_arm_handover":
         steps[3] = (steps[3][0], XYZ("hammer_grip", "arms_midpoint", x="wrong_side", z="height") + [YAW("eef_y", "hammer_grip__to__hammer_free_end", "zero"), DOWN(0)])
+        SWAPPED.add("hammer_free_end")                        # ... and the "free end" pointed at on the head
         vals.update(wrong_side=0.06, height=0.175)
 
 
@@ -72,6 +76,8 @@ def truth(env, name: str) -> np.ndarray:
     g = m.geom("hammer_handle_vis").id
     c, ax, half, r = env.to_frame(d.geom_xpos[g]), env.R.T @ d.geom_xmat[g].reshape(3, 3)[:, 2], m.geom_size[g][2], m.geom_size[g][0]
     ax = ax * np.sign(ax @ (c - env.to_frame(d.geom_xpos[m.geom("hammer_head_vis").id])))
+    if name in SWAPPED:
+        return env.to_frame(d.geom_xpos[m.geom("hammer_face_vis").id])
     if name != "hammer_grip":
         return c + ax * (half - 0.02) + [0, 0, r]
     p = c - ax * max(0.0, half - 0.075) + [0, 0, r]              # a person points at a VISIBLE part: the head may hide some

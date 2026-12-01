@@ -132,3 +132,25 @@ def test_two_arm_store_keeps_a_point_while_either_hand_holds_it():
     s.release(1)
     arms[1].p = np.zeros(3)
     assert np.allclose(s.kps["k"].pos, [0.25, 0, 0.2]) and not s.held
+
+
+def test_handle_section_finds_the_free_end_whatever_was_pointed_at():
+    obs = _view()
+    _paint(obs, 0.42, 0.58, -0.015, 0.015, z=0.04)             # handle along x
+    _paint(obs, 0.38, 0.42, -0.06, 0.06, z=0.04)               # head at the low-x end
+    for x in (0.40, 0.57):
+        u, v = geometry.to_pixel(obs, np.array([[x, 0.0, 0.04]]))[0]
+        inner, free = geometry.handle_section(obs, (u, v))
+        assert abs(free[0] - 0.58) < 0.012 and abs(inner[0] - 0.42) < 0.02 and abs(free[1]) < 0.005
+    plain = _view()
+    _paint(plain, 0.42, 0.58, -0.015, 0.015, z=0.04)           # no head: which end is free is unknown
+    assert geometry.handle_section(plain, (u, v)) is None
+
+
+def test_handover_pair_is_recognised_and_a_joint_lift_is_not():
+    P = lambda t, arm: ControllerSpec(type="PosAlign", source="eef_tcp", target=t, axis="z", param="o", arm=arm)
+    G = lambda act, arm: ControllerSpec(type="Gripper", action=act, arm=arm, stage=1)
+    r, _ = _recipes([P("grip", 0), G("close", 0)], [P("end", 1), G("close", 1)], [G("open", 0)])
+    assert TwoArmPipeline._handover_pair(r) == ("grip", "end")
+    r, _ = _recipes([P("a", 0), G("close", 0)], [P("b", 1), G("close", 1)], [])
+    assert TwoArmPipeline._handover_pair(r) is None

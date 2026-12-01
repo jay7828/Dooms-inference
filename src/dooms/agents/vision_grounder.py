@@ -37,6 +37,7 @@ class VisionGrounder(Agent):
         self.wipe_names: set[str] = set()       # areas to wipe (set by the pipeline): their whole extent is measured
         self.max_open, self.finger = 0.08, None
         self.bars = False              # two arms: a grasp point is centred on the narrow part (handle, bar) it was pointed at
+        self.pair_names: set[str] = set()      # the two grip points of a handover: placed on the handle afterwards (pipeline)
         self.workspace = None          # two arms: ((x0, x1), (y0, y1), (z0, z1)) the hands can act in; the rest is not shown
         self.geometric = True          # centre-type keypoints: the model picks the face, depth measures its centre
         self.table_repoints = 0        # points re-asked because they landed on the bare table
@@ -168,6 +169,11 @@ class VisionGrounder(Agent):
         self.last_pixels = {}
         for r in requests:
             u, v, visible = coarse[r.name]
+            if r.name in self.pair_names:                    # only "which object" is needed: depth finds its handle
+                self.last_pixels[r.name] = (u, v)
+                origin, ray = pixel_ray(obs.camera, u, v)
+                out[r.name] = Keypoint(r.name, origin + ray * (0.03 - origin[2]) / ray[2], np.array([0.0, 0.0, 1.0]))
+                continue
             for _ in range(self.refine_iters):
                 u, v = self._zoom_refine(obs, r, u, v)
             if heights and r.name in heights:

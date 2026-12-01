@@ -388,3 +388,76 @@ def bar_point(obs: RGBDObservation, p: np.ndarray, uv=None, radius: float = 0.05
     if width > max_width:
         return None
     return np.array([*p[:2], float(np.median(q[m][cut][:, 2]))]), np.array([*axis, 0.0])
+
+
+def handle_section(obs: RGBDObservation, uv, seed_px: float = 60.0, bin_m: float = 0.006):
+    """(inner end, free end) of the long narrow part of the object nearest the pixel (a tool's handle): 3D points on its top,
+    `inner` next to the bulky part (head), `free` at the other end. None if the object has no such part or no bulky end."""
+    if obs.depth is None:
+        return None
+    h, w = obs.depth.shape
+    vs, us = np.mgrid[0:h, 0:w]
+    q = points_world(obs, us.ravel(), vs.ravel())
+    z = np.where(obs.depth.ravel() > 0, q[:, 2], -1.0)
+    solid = ((z > 1.5 * MIN_H) & (z < MAX_H)).reshape(h, w)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(solid.astype(np.uint8))
+    best = None
+    for k in range(1, n):
+        if stats[k, cv2.CC_STAT_AREA] < 40:
+            continue
+        my, mx = np.nonzero(lab == k)
+        e = float(np.sqrt(((mx - uv[0]) ** 2 + (my - uv[1]) ** 2).min()))
+        if e < seed_px and (best is None or e < best[0]):
+            best = (e, k)
+    if best is None:
+        return None
+    m = (lab == best[1]).ravel()
+    p = q[m]
+    c = p[:, :2].mean(axis=0)
+    _, vecs = np.linalg.eigh(np.cov((p[:, :2] - c).T))
+    axis, use = vecs[:, 1], np.ones(len(p), bool)
+    run = None
+    for _ in range(3):
+        side = np.array([-axis[1], axis[0]])
+        t, s = (p[:, :2] - c) @ axis, (p[:, :2] - c) @ side
+        edges = np.arange(t.min(), t.max() + bin_m, bin_m)
+        wid, top = [], []
+        for a in edges[:-1]:
+            b = (t >= a) & (t < a + bin_m)
+            wid.append(np.ptp(np.percentile(s[b], [5, 95])) if b.sum() >= 3 else np.nan)
+            top.append(np.percentile(p[b, 2], 95) if b.sum() >= 3 else np.nan)
+        wid, top = np.array(wid), np.array(top)
+        if np.isfinite(wid).sum() < 8:
+            return None
+        # the narrow part: the longest run of bins that are neither much wider nor much taller than the narrower half
+        w0, z0 = np.nanmedian(wid[wid <= np.nanmedian(wid)]), np.nanmedian(top[wid <= np.nanmedian(wid)])
+        ok = np.isfinite(wid) & (wid < 1.5 * w0 + 0.006) & (np.abs(top - z0) < 0.03)
+        run, i = None, 0
+        while i < len(ok):
+            if ok[i]:
+                j = i
+                while j + 1 < len(ok) and (ok[j + 1] or (j + 2 < len(ok) and ok[j + 2])):
+                    j += 1
+                if run is None or j - i > run[1] - run[0]:
+                    run = (i, j)
+                i = j
+            i += 1
+        if run is None or (run[1] - run[0]) * bin_m < 0.035:
+            return None
+        use = (t >= edges[run[0]]) & (t <= edges[run[1]] + bin_m)
+        c = p[use][:, :2].mean(axis=0)
+        vals, vecs = np.linalg.eigh(np.cov((p[use][:, :2] - c).T))
+        if vals[1] < 1.5 * vals[0]:
+            return None
+        axis = vecs[:, 1]
+    t = (p[:, :2] - c) @ axis
+    t0, t1 = float(np.percentile(t[use], 1)), float(np.percentile(t[use], 99))
+    before, after = p[t < t0 - bin_m], p[t > t1 + bin_m]             # what the object has beyond each end of the narrow part
+    if max(len(before), len(after)) < 15:
+        return None
+    free, inner = (t1, t0) if len(before) >= len(after) else (t0, t1)
+
+    def at(x):
+        near = use & (np.abs(t - x) < 0.015)
+        return np.array([*(c + axis * x), float(np.percentile(p[near, 2], 85))])
+    return at(inner), at(free)
