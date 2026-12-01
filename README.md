@@ -28,6 +28,13 @@ no model in the loop. A monitor watches each subtask; on failure the pipeline lo
 replans. Full diagram: [docs/architecture.jpg](docs/architecture.jpg) (it uses the code names).
 Design notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## Credit and prior work
+
+The four-agent, task-axis design was inspired by a post about robot agents (source to be added). It closely matches
+**GTA-2** (Seker, Aggarwal, Wickramarachchi, Francis, Kroemer, [arXiv 2609.09808](https://arxiv.org/abs/2609.09808), 9 Sep 2026;
+see also [GTA-1, arXiv 2505.11680](https://arxiv.org/abs/2505.11680)), which appeared before this repository. We learned of
+GTA-2 later and cite it as prior work: the agent architecture is not claimed as new here.
+
 ## Results
 
 All numbers are **simulation only**, scored by the simulator's ground-truth predicate (`inside` / `on_top`), all or
