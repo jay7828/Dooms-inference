@@ -23,17 +23,23 @@ class YawAlign(Controller):
         self.priority, self.stage = priority, stage
         self._t: np.ndarray | None = None
         self._sym = 180.0
+        self._source_tcp: np.ndarray | None = None
         self._s_goal: np.ndarray | None = None   # set by choose_branch: a fixed goal direction for `source`
 
     def on_stage_start(self, ctx: Context) -> None:
         self._s_goal = None
+        # source = direction between two HELD keypoints (a held handle): it turns with the hand, and has a front and a back
+        self._source_tcp = ctx.state.tcp_rot.T @ ctx.vector(self.source) if "__to__" in self.source else None
         try:
             self._t = ctx.vector(self.target).copy()
         except KeyError:            # no edge direction (round object / open surface): nothing to align to
             self._t = None
             return
         kp = ctx.keypoints.get(self.target[: -len("_axis")]) if self.target.endswith("_axis") else None
-        self._sym = kp.axis_sym if kp is not None else 180.0
+        self._sym = 360.0 if self._source_tcp is not None else kp.axis_sym if kp is not None else 180.0
+
+    def _source(self, ctx: Context) -> np.ndarray:
+        return ctx.vector(self.source).copy() if self._source_tcp is None else ctx.state.tcp_rot @ self._source_tcp
 
     def branches(self, ctx: Context) -> list[float]:
         """Rotations (rad, + = counter-clockwise) that each satisfy the alignment, one per symmetric orientation."""
@@ -44,7 +50,7 @@ class YawAlign(Controller):
 
     def choose_branch(self, ctx: Context, rotation: float) -> None:
         """Commit to one of `branches`: the source direction must end up rotated by `rotation` from where it is now."""
-        s = ctx.vector(self.source).copy()
+        s = self._source(ctx)
         s[2] = 0.0
         if np.linalg.norm(s) < 1e-6:
             return
@@ -54,7 +60,7 @@ class YawAlign(Controller):
     def _err(self, ctx: Context) -> float:
         if self._t is None:
             return 0.0
-        s = ctx.vector(self.source).copy()
+        s = self._source(ctx)
         s[2] = 0.0
         if self._s_goal is not None:
             if np.linalg.norm(s) < 1e-6:

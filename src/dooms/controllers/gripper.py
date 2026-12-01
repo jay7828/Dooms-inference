@@ -37,6 +37,8 @@ class Gripper(Controller):
         else:
             self._still = 0
         self._prev_w = w
+        if self.action == "close" and w > 0.95 * ctx.robot.max_width and ctx.t_stage < 1.0:
+            return False                                   # the fingers have not started to move yet
         return ctx.t_stage > 0.3 and self._still >= 8
 
     def describe(self) -> str:

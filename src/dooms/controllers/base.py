@@ -23,6 +23,12 @@ class Keypoint:
     normal: np.ndarray | None = None   # unit vector, world frame
     axis: np.ndarray | None = None     # in-plane edge direction of the feature's face (unit, world frame)
     axis_sym: float = 180.0            # rotational symmetry of `axis` in degrees (90 for square faces)
+    region: np.ndarray | None = None   # (N, 2) world x, y of an AREA on the table (a stain to wipe)
+    colour: np.ndarray | None = None   # ... and its measured colour (to see what is left of it)
+
+
+# two arms facing each other along x: 45 deg downward, toward the other arm (so that two hands can meet without touching)
+SLANTED = {"reach_in_0": np.array([1.0, 0.0, -1.0]) / np.sqrt(2), "reach_in_1": np.array([-1.0, 0.0, -1.0]) / np.sqrt(2)}
 
 
 @dataclass
@@ -57,6 +63,8 @@ class Context:
             return np.array([1.0, 0.0, 0.0])
         if name in ("world_y", "y"):
             return np.array([0.0, 1.0, 0.0])
+        if name in SLANTED:
+            return SLANTED[name]
         if "__to__" in name:                       # direction between two grounded keypoints
             a, b = name.split("__to__", 1)
             ka, kb = self.keypoints.get(a), self.keypoints.get(b)
@@ -82,6 +90,7 @@ class Controller(ABC):
     name: str
     priority: int = 1
     stage: int = 0
+    arm: int = 0                       # which arm this controller moves (two-armed robots)
 
     def on_stage_start(self, ctx: Context) -> None:
         """Freeze anything that must be a snapshot (e.g. the eef_tcp target, held-object offsets)."""

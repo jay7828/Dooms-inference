@@ -9,6 +9,7 @@ from .insert import Insert
 from .force import Force
 from .gripper import Gripper
 from .pos_align import PosAlign
+from .wipe import Wipe
 from .yaw_align import YawAlign
 
 CONTROLLER_LIBRARY_DOC = """\
@@ -76,9 +77,26 @@ _FORCE_DOC_START = "Force(axis, value)"
 _GRIPPER_DOC_START = "Gripper(action)"
 
 
-def controller_doc(max_width: float = 0.08, force_sensor: bool = True) -> str:
-    """CONTROLLER_LIBRARY_DOC for one robot: its gripper opening, and without the Force controller if it has no sensor."""
+WIPE_DOC = """\
+Wipe(target, f)
+  Cleans a whole AREA: presses the tool on the surface with `f` newtons and drags it back and forth until every part of
+  the area has been covered, then checks the area with the camera and goes over what is left. `target` is a keypoint on
+  the discoloured area itself (a stain, a spill): point at any spot that is clearly inside it. The area's full extent
+  and shape are MEASURED from the image, so ONE keypoint and ONE Wipe cover all of it; never build a sweep out of
+  PosAlign moves. Wipe commands x, y and z: do not put PosAlign in the same stage. Keep the tool flat with
+  AxisAlign(eef_z, world_z, 180) at priority 2 in that stage. Parameter name: f (newtons, firmly: 40-50).
+
+"""
+
+
+def controller_doc(max_width: float = 0.08, force_sensor: bool = True, tool: bool = False) -> str:
+    """CONTROLLER_LIBRARY_DOC for one robot: its gripper opening, without the Force controller if it has no sensor, and
+    with Wipe instead of Insert and Gripper if it carries a fixed wiping tool."""
     doc = CONTROLLER_LIBRARY_DOC
+    if tool:
+        a, b, c = doc.index("Insert(source, target, offset)"), doc.index(_GRIPPER_DOC_START), doc.index("Relative moves:")
+        assert a < b < c
+        return (doc[:a] + WIPE_DOC + doc[c:]).replace("With the gripper closed this is how an object is pushed.", "")
     if not force_sensor:
         a, b = doc.index(_FORCE_DOC_START), doc.index(_GRIPPER_DOC_START)
         doc = doc[:a] + ("Force: NOT AVAILABLE on this robot (no force sensor). Lower onto surfaces with a small PosAlign "
@@ -88,6 +106,12 @@ def controller_doc(max_width: float = 0.08, force_sensor: bool = True) -> str:
 
 def build_controller(spec, values: dict[str, float]) -> Controller:
     """Instantiate a controller from a ControllerSpec-like object and resolved numeric parameters."""
+    c = _build(spec, values)
+    c.arm = getattr(spec, "arm", 0)
+    return c
+
+
+def _build(spec, values: dict[str, float]) -> Controller:
     t = spec.type
 
     def val(default=None):
@@ -107,6 +131,8 @@ def build_controller(spec, values: dict[str, float]) -> Controller:
         return Force(spec.axis or "-z", val(3.0), spec.priority, spec.stage)
     if t == "Insert":
         return Insert(spec.source, spec.target, val(0.0), spec.priority, spec.stage)
+    if t == "Wipe":
+        return Wipe(spec.target, val(10.0), spec.priority, spec.stage)
     if t == "Gripper":
         width = values.get(spec.param) if spec.param else None
         return Gripper(spec.action or "open", width, spec.priority, spec.stage)

@@ -209,6 +209,7 @@ class Runtime:
             ctx = Context(self.robot, self.robot.state(), keypoints, self.cfg, 0.0, self.dt)
             for ctl in stage:
                 ctl.on_stage_start(ctx)
+            limit += sum(c.seconds() * 1.5 for c in stage if c.name == "Wipe")     # a sweep takes as long as its area needs
             self._choose_yaw_branches(stage, ctx)
             grip = [g for g in (ctl.gripper_command() for ctl in stage) if g is not None]
             if grip:

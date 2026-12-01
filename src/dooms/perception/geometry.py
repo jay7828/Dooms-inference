@@ -240,3 +240,56 @@ def held_opening_centre(obs: RGBDObservation, u: float, v: float, z: float, tol:
         if b > 0.01 and a < 0.12 and d < reach and (best is None or d < best[0]):
             best = (d, ctr)
     return None if best is None else np.array([*best[1], z])
+
+
+STAIN_Z = 0.015          # m: a stain is flat on the table
+STAIN_SEED_PX = 25       # px: the pointed pixel may miss the stain by this much
+
+
+def stain_region(obs: RGBDObservation, u: float, v: float, like: np.ndarray | None = None):
+    """((N, 2) world x, y of the area, colour) of the flat discoloured area on the table at the pixel: a spill, a stain.
+    The table's own colour is the most common one among the pixels at table height; the area is everything at table
+    height that differs from it in the same way as the pointed place. `like`: the colour of an area seen before (is
+    any of it left?); the pixel is then ignored. None when nothing there differs from the table."""
+    if obs.depth is None:
+        return None
+    h, w = obs.depth.shape
+    z = _height(obs)
+    flat = np.abs(z) < STAIN_Z
+    lab = cv2.cvtColor(np.ascontiguousarray(obs.rgb), cv2.COLOR_RGB2LAB).astype(np.float32)
+    lab = cv2.GaussianBlur(lab, (5, 5), 0)
+    # the table: the (biggest) connected piece of surface at height 0, most common colour
+    _, cc = cv2.connectedComponents(flat.astype(np.uint8))
+    ys, xs = np.mgrid[0:h, 0:w]
+    if like is None:
+        r2 = (xs - u) ** 2 + (ys - v) ** 2
+        near = flat & (r2 < 60 ** 2)
+        if not near.any():
+            return None
+        piece = cc == np.bincount(cc[near]).argmax()
+    else:
+        piece = cc == 1 + np.bincount(cc[flat])[1:].argmax()
+    cols = np.rint(lab[piece] / 6).astype(int)
+    keys, cnt = np.unique(cols, axis=0, return_counts=True)
+    table = np.median(lab[piece][(cols == keys[cnt.argmax()]).all(1)], axis=0)
+    diff = np.linalg.norm(lab - table, axis=2)
+    if like is None:
+        cand = piece & (r2 < STAIN_SEED_PX ** 2) & (diff > 15)
+        if cand.sum() < 8:
+            return None
+        k = np.argmin(np.where(cand, r2, 1e9))
+        disc = cand & ((xs - k % w) ** 2 + (ys - k // w) ** 2 < 8 ** 2)
+        like = np.median(lab[disc], axis=0)
+    span = float(np.linalg.norm(like - table))
+    if span < 15:
+        return None
+    # pixels closer to the stain's colour than to the table's, along the line between them
+    mask = piece & (((lab - table) @ (like - table)) / span ** 2 > 0.5) & (np.linalg.norm(lab - like, axis=2) < 0.75 * span)
+    n, lab_cc, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    keep = np.zeros(n, bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 12
+    mask = keep[lab_cc]
+    if not mask.any():
+        return None
+    vy, vx = np.nonzero(mask)
+    return to_plane(obs, np.stack([vx, vy], 1).astype(float), 0.0), like

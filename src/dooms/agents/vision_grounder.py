@@ -33,6 +33,7 @@ class VisionGrounder(Agent):
         self.grasp_names: set[str] = set()      # keypoints the plan closes the gripper on (set by the pipeline)
         self.measured: set[str] = set()         # keypoints whose position was measured rather than pointed at
         self.grasp_measured: set[str] = set()   # ... by the grasp search: their axis is the pad direction
+        self.wipe_names: set[str] = set()       # areas to wipe (set by the pipeline): their whole extent is measured
         self.max_open, self.finger = 0.08, None
         self.geometric = True          # centre-type keypoints: the model picks the face, depth measures its centre
         self.table_repoints = 0        # points re-asked because they landed on the bare table
@@ -74,6 +75,12 @@ class VisionGrounder(Agent):
         own point whenever the object does not clearly have the feature."""
         self.measured.discard(r.name)
         self.grasp_measured.discard(r.name)
+        if r.name in self.wipe_names:
+            got = geometry.stain_region(obs, u, v)
+            if got is None:
+                raise GroundingError(f"{r.name}: nothing there looks different from the bare surface")
+            self.measured.add(r.name)
+            return Keypoint(r.name, np.array([*got[0].mean(axis=0), 0.0]), np.array([0.0, 0.0, 1.0]), region=got[0], colour=got[1])
         if obs.depth is None or (_about_table(r) and r.name not in self.grasp_names):
             return kp
         up, new = np.array([0.0, 0.0, 1.0]), None
@@ -137,7 +144,7 @@ class VisionGrounder(Agent):
                 continue
             try:
                 kp = lift_pixel(obs, r.name, u, v)
-                if obs.depth is not None and kp.pos[2] < TABLE_Z and not _about_table(r):
+                if obs.depth is not None and kp.pos[2] < TABLE_Z and not _about_table(r) and r.name not in self.wipe_names:
                     # a point meant to be ON an object landed on the bare table: it went through a hole or gap,
                     # or missed the object. Ask once more, saying so; keep the second answer either way.
                     u, v = self._zoom_refine(obs, r, u, v, note=(

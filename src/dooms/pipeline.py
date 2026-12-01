@@ -28,6 +28,7 @@ from .perception.keypoint_store import KeypointStore
 from .skills import Skill, SkillLibrary, generalize
 from .controllers.base import Context
 from .perception.backproject import points_world
+from .perception.geometry import stain_region
 from .perception.clearance import analyze_reach, describe
 from .perception.viz import draw_points, encode_jpeg
 from .sim.mujoco_env import MuJoCoEnv
@@ -36,6 +37,8 @@ from .task import TaskSpec
 MAX_EPISODE_SIM_SECONDS = 240.0
 GRASP_TCP_MIN = 0.012          # m: never push the fingertips lower than this above the table for a searched grasp
 HOVER_MIN = 0.05              # m: carry a held opening at least this far above the post before inserting
+WIPE_AGAIN = 4                 # go over what is left of a wiped area at most this many more times
+WIPE_FIRM, WIPE_MAX = 40.0, 90.0    # N: a wipe presses at least this hard; repeated ones harder, up to the maximum
 FELL = 0.02                   # m: a placed object this much lower than where it was let go has fallen
 HELD_SOURCE_RADIUS = 0.15      # m: keypoints a stage moves as held are attached at grasp if this close to the fingers
 
@@ -201,6 +204,7 @@ class Pipeline:
         obs = self.env.render("scene")
         if isinstance(self.grounder, VisionGrounder):
             self.grounder.grasp_names = self._grasp_names(recipes)
+            self.grounder.wipe_names = {c.target for r in recipes.recipes for c in r.controllers if c.type == "Wipe"}
         kps = self.grounder.ground(todo, obs)
         self.store.update(kps)
         pixels = getattr(self.grounder, "last_pixels", None)
@@ -256,6 +260,13 @@ class Pipeline:
                     z = float(self.store.kps[c.target].pos[2]) if c.target in self.store.kps else 0.02
                     lowest = min(GRASP_TCP_MIN - z, -0.002)
                     values[c.param] = float(np.clip(values[c.param], lowest, max(lowest, -0.006)))
+        for c in list(recipe.controllers):
+            if c.type == "Wipe":
+                values[c.param] = max(values[c.param], WIPE_FIRM)
+                if not any(x.type == "AxisAlign" and x.stage == c.stage for x in recipe.controllers):
+                    recipe.controllers.append(ControllerSpec(type="AxisAlign", source="eef_z", target="world_z",
+                                                             param="geo_flat", priority=2, stage=c.stage))
+                    values["geo_flat"] = 180.0
         pairs = {(c.source, c.target) for r in recipes.recipes for c in r.controllers if c.type == "Insert"}
         for c in list(recipe.controllers):
             if (c.source, c.target) in pairs and c.type in ("PosAlign", "Insert"):
@@ -289,6 +300,31 @@ class Pipeline:
                 recipe.controllers += [c.model_copy(update={"stage": 0})] + [
                     x.model_copy(update={"stage": 0}) for x in recipe.controllers if x.type == "AxisAlign" and x.stage == 1]
         return recipe, values
+
+    def _finish_wipe(self, recipe, name: str, values: dict) -> str | None:
+        """After a Wipe: look (from home) at what is left of each area and go over it again, pressing harder each time.
+        Returns what went wrong, or None."""
+        wipes = [c for c in recipe.controllers if c.type == "Wipe"]
+        for c in wipes:
+            kp = self.store.kps.get(c.target)
+            if kp is None or kp.colour is None:
+                continue
+            for k in range(WIPE_AGAIN + 1):
+                self.runtime.go_home()
+                left = stain_region(self.env.render("scene"), 0, 0, like=kp.colour)
+                if left is None:
+                    break
+                if k == WIPE_AGAIN:
+                    return f"part of '{c.target}' is still there after wiping it {k + 1} times"
+                self.store.kps[c.target] = replace(kp, pos=np.array([*left[0].mean(axis=0), 0.0]), region=left[0])
+                vals = {**values, c.param: min(max(values[c.param], WIPE_FIRM) * 1.25 ** (k + 1), WIPE_MAX)}
+                again = compile_subtask(recipe, name, vals)
+                out = self.runtime.run_subtask(again, lambda: self.store.snapshot([c.target], self.env.state()))
+                self.res.subtask_log.append({"plan": "wipe again", "subtask": recipe.subtask_id, "name": name, "attempt": k + 1,
+                                             "reason": out.reason, "ok": out.success, "sim_s": round(out.sim_seconds, 2),
+                                             "gripper_mm": 0.0, "verdict": f"{len(left[0])} px left", "script": again.to_text(),
+                                             "keypoints": {}})
+        return None
 
     def _verify_release(self, recipes, i: int) -> str | None:
         """After a contact placement or insertion was released: is the object still where it was let go? Looked at with
@@ -608,6 +644,11 @@ class Pipeline:
                 self._final_ok[sid] = verdict.ok
                 if verdict.ok:
                     self.res.subtasks_ok += 1
+                    if any(c.type == "Wipe" for c in recipe.controllers):
+                        left = self._finish_wipe(recipe, name, values)
+                        if left:
+                            self._final_ok[sid] = False
+                            return left
                     if self._released:
                         fell = self._verify_release(recipes, i)
                         if fell:

@@ -8,7 +8,7 @@ from ..perception.camera import RGBDObservation
 from ..perception.viz import draw_world_axes, encode_png
 from .base import Agent
 
-LIMITS = {"m": (-1.0, 1.0), "deg": (-360.0, 360.0), "N": (0.5, 30.0)}
+LIMITS = {"m": (-1.0, 1.0), "deg": (-360.0, 360.0), "N": (0.5, 60.0)}
 
 
 class ParameterSetter(Agent):

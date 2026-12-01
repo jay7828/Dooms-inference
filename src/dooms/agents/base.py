@@ -24,6 +24,8 @@ class Agent:
         self.acfg = (bedrock_cfg.get("agents", {}) or {}).get(self.name, {}) or {}
         self.robot = get_profile(bedrock_cfg.get("robot"))
         self.system = (PROMPT_DIR / f"{self.name}.md").read_text()
+        for a, b in self.robot.prompt_subs:
+            self.system = self.system.replace(a, b)
         if self.name in ("task_decomposer", "skill_generator", "parameter_setter"):
             self.system += "\n" + self.robot.spec_text()
         self.trace: list[dict] = []

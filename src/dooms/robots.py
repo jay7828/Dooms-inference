@@ -62,6 +62,9 @@ class RobotProfile:
     pipeline: dict = field(default_factory=dict)     # overrides of cfg["pipeline"]
     scripted: dict = field(default_factory=dict)     # heights / offsets used by the scripted reference planner
     spec_file: str = "robot_spec.md"
+    arms: int = 1
+    prompt_subs: tuple[tuple[str, str], ...] = ()     # (text in an agent's prompt, what it says for this robot)
+    tool: tuple[float, float] | None = None    # fixed tool instead of a gripper: size of its flat face (long, short side, m)
 
     def spec_text(self) -> str:
         return (PROMPT_DIR / self.spec_file).read_text()
@@ -102,13 +105,29 @@ SO101 = RobotProfile(
     spec_file="robot_spec_so101.md",
 )
 
+# A Franka carrying a flat wiping tool (sponge) instead of a gripper: nothing can be grasped.
+FRANKA_WIPER = replace(FRANKA, id="franka_wiper", label="Franka Panda with a wiping tool", max_width=0.0,
+                       grasp_min_width=0.0, scenes=(), spec_file="robot_spec_wiper.md", tool=(0.12, 0.05),
+    prompt_subs=(
+        ("A single-arm robot with a parallel-jaw\ngripper works at a table", "A single-arm robot with a flat wiping tool\n(no gripper) works at a table"),
+        ("The robot only has a parallel-jaw gripper that works top-down.", "The robot only has a flat wiping tool: it can wipe, not grasp."),
+        ("4 to 8 subtasks.", "2 to 4 subtasks."),
+    ))
+
+# Two Frankas facing each other; every controller says which arm it moves.
+FRANKA_TWO_ARM = replace(FRANKA, id="franka_two_arm", label="Two Franka Pandas", scenes=(), arms=2,
+                         spec_file="robot_spec_two_arm.md", pipeline={"wrist_refine": False},
+                         exec={"max_subtask_seconds": 20.0, "max_lin_speed": 0.20, "max_ang_speed": 0.8})
+
 PROFILES: dict[str, RobotProfile] = {p.id: p for p in (FRANKA, SO101)}
+# robots only an external benchmark adapter brings (not selectable in the app)
+ADAPTER_PROFILES: dict[str, RobotProfile] = {p.id: p for p in (FRANKA_WIPER, FRANKA_TWO_ARM)}
 DEFAULT_ROBOT = "franka"
 
 
 def get_profile(robot: str | None) -> RobotProfile:
     try:
-        return PROFILES[robot or DEFAULT_ROBOT]
+        return {**ADAPTER_PROFILES, **PROFILES}[robot or DEFAULT_ROBOT]
     except KeyError:
         raise ValueError(f"unknown robot '{robot}' (choose from {sorted(PROFILES)})") from None
 
