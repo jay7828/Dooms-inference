@@ -23,3 +23,21 @@ The API was changed after the live price test (dev labels code-live-on/off: ON 6
 messages, move_both, insert_onto, one re-point on a failed grounding. Those changes were checked only with a stand-in
 for the model (scripts/capgym/code_check.py), not with Claude. insert_onto reuses Dooms' Insert controller and yaw
 branch choice: the agents are not fully independent in execution either.
+
+## Result (run 2026-12-02, tag bench-code-v1, commit 0088969; one model in every record)
+550 of 560 episodes recorded: a Bedrock outage (> 1 h) stopped 10 two-arm episodes, not recorded (infrastructure.log):
+ON handover ep38-39, OFF lift ep38-39, OFF handover ep34-39. Model cost ON $21.96, OFF $26.35 (total $48.31 of $55).
+
+| Task | ON | Wilson 95% | OFF | Wilson 95% | Fisher p (Holm over 6) |
+|---|---|---|---|---|---|
+| cube_lifting | 40/40 | 91-100 | 40/40 | 91-100 | 1 |
+| cube_stack | 38/40 | 83-99 | 36/40 | 77-96 | 0.68 (1) |
+| cube_restack | 20/40 | 35-65 | 17/40 | 29-58 | 0.65 (1) |
+| nut_assembly | 7/40 | 9-32 | 0/40 | 0-9 | 0.012 (0.059) |
+| spill_wipe | 26/40 | 50-78 | 4/40 | 4-23 | not pooled (by construction) |
+| two_arm_lift | 23/40 | 42-71 | 1/38 | 0-13 | 5e-8 (3e-7) |
+| two_arm_handover | 0/38 | 0-9 | 0/34 | 0-10 | 1 |
+
+Primary (CMH over the 6 pooled tasks): ON 128/238 vs OFF 94/232, p = 4e-6, MH odds ratio 4.1. Geometry helps this agent too,
+mainly on two_arm_lift (and nut, not significant after Holm). The code agent is far weaker than Dooms (no scene check, wrong
+"finished" calls, a single wipe pass, step budget on nut, `import` blocked by its sandbox, handover never solved).
