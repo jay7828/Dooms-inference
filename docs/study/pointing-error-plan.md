@@ -63,3 +63,22 @@ camera 0.5 deg + 5 mm 95.4/82.5%, camera 1 deg + 10 mm 73.3/65.0%.
 - Choices made at analysis time (the amendment only said "compared"): Fisher two-sided, Holm over 6 tasks within each comparison.
 - Depth noise is independent per pixel, which fits average away; real sensors have correlated errors. The camera error is constant per episode.
 - Gate 1 is unaffected (FAIL). Full output: sensor-error-results.txt (scripts/capgym/sensor_error_analysis.py).
+
+## Result: public benchmark (bench-robosuite-v10, commit 802e037) and Gate 3
+Run 2026-12-02, Claude Sonnet 4.5 on Bedrock, frozen worktree, one commit and one model in every record, episodes 0-99 per task,
+no infrastructure events. Interim check at 50 episodes (96.6%, rule: continue if >= 80%). Code changed v9 -> v10 after failed live
+checks (see above); Gate 1 had failed and the run went ahead by the user's decision.
+
+| Task | ON (benchmark) | Wilson 95% | OFF (live, 20) | Fisher p |
+|---|---|---|---|---|
+| cube_lifting | 99/100 | 95-100 | 20/20 | 1 |
+| cube_stack | 97/100 | 92-99 | 20/20 | 1 |
+| cube_restack | 94/100 | 88-97 | 17/20 | 0.17 |
+| nut_assembly | 97/100 | 92-99 | 0/20 | 6e-20 |
+| spill_wipe | 99/100 | 95-100 | 0/20 (by construction: one spot, no area) | not pooled |
+| two_arm_lift | 96/100 | 90-98 | 4/20 | 7e-13 |
+| two_arm_handover | 98/100 | 93-99 | 3/20 | 1e-15 |
+
+7-task mean 97.1%; model cost $111.46 (benchmark) + $35.39 (OFF). Gate 3: mean >= 85% and CMH over the 6 pooled tasks
+p = 4e-47 (continuity corrected; MH odds ratio 26.6). PASS. OFF ran after ON on the same commit; scenes differ (robosuite ignores
+seeds), so the two arms are not paired.
