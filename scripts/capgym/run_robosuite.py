@@ -75,7 +75,12 @@ def run_task(args) -> None:
             np.save(_mk(run_dir) / "initial_qpos.npy", env.initial_qpos)      # audit: the scene this episode got
             cfg["bedrock"].setdefault("retry", {"max_attempts": 3, "base_delay_s": 1.5})["network_patience_s"] = 3600
             llm = make_llm("bedrock", cfg, task, env, a.model)
-            res = make_pipeline(env, llm, cfg, task, run_dir=run_dir).run(ep, reset=False)
+            if a.agent == "code":
+                from dooms.code_agent import CodeAgentPipeline
+                pipe = CodeAgentPipeline(env, llm, cfg, task, run_dir=run_dir)
+            else:
+                pipe = make_pipeline(env, llm, cfg, task, run_dir=run_dir)
+            res = pipe.run(ep, reset=False)
             rec |= {k: v for k, v in asdict(res).items() if k not in ("subtask_log", "advisor_log", "predicates")}
             rec["dooms_error"] = res.error
         except InfrastructureDown as e:       # not the system's doing: the episode is not recorded and can be run later
@@ -146,6 +151,8 @@ def main() -> int:
                     help="environment change for robustness runs (visual only; never part of the public benchmark)")
     ap.add_argument("--no-geometry", action="store_true", help="ablation: use the model's points as they are")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--agent", default="dooms", choices=["dooms", "code"],
+                    help="dooms: the four-agent pipeline; code: the code-as-policy agent (CaP-X style, src/dooms/code_agent.py)")
     ap.add_argument("--budget", type=float, default=None,
                     help="stop starting episodes once this label's model cost reaches this many USD")
     a = ap.parse_args()
@@ -158,7 +165,7 @@ def main() -> int:
     meta = {"dev": a.dev, "dooms_commit": git("rev-parse", "HEAD") + ("-dirty" if dirty else ""),
             "capx_commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=capx, capture_output=True, text=True).stdout.strip(),
             "model": a.model or yaml.safe_load((ROOT / "configs" / "bedrock.yaml").read_text())["default_model"],
-            "label": a.label, "perturb": a.perturb, "self_calibrate": a.self_calibrate, "geometry": not a.no_geometry}
+            "label": a.label, "perturb": a.perturb, "self_calibrate": a.self_calibrate, "geometry": not a.no_geometry, "agent": a.agent}
     out = _mk(ROOT / "runs" / "capgym_robosuite" / a.label)
     work = []
     for name in a.tasks:
