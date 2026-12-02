@@ -30,7 +30,7 @@ from .controllers.base import Context
 from .perception.backproject import points_world
 from .perception.geometry import stain_region
 from .perception.clearance import analyze_reach, describe
-from .perception.viz import draw_points, encode_jpeg
+from .perception.viz import draw_points, draw_regions, encode_jpeg
 from .sim.mujoco_env import MuJoCoEnv
 from .task import TaskSpec
 
@@ -108,6 +108,7 @@ class Pipeline:
                          else VisionGrounder(llm, bc, refine_iters=pc["refine_iters"]))
         if isinstance(self.grounder, VisionGrounder):
             self.grounder.geometric = pc.get("geometric_grounding", True)
+            self.grounder.mask = not self.grounder.geometric and pc.get("geometric_grounding_mode") == "mask"
             self.grounder.max_open, self.grounder.finger = env.max_width, env.profile.finger
         self.runtime = Runtime(env, cfg, env.q_home)
         self.monitor = Monitor(getattr(env, "grasp_min_width", env.profile.grasp_min_width))
@@ -213,6 +214,8 @@ class Pipeline:
         pixels = getattr(self.grounder, "last_pixels", None)
         if pixels:
             self._save(f"{tag}_grounding.png", draw_points(obs.rgb, pixels))
+        if getattr(self.grounder, "mask_regions", None):        # mask baseline only: the regions it used
+            self._save(f"{tag}_mask.png", draw_regions(obs.rgb, self.grounder.mask_regions))
         overlay = draw_points(obs.rgb, pixels) if pixels else obs.rgb
         import base64
         self.emit({"type": "grounding", "image": base64.b64encode(encode_jpeg(overlay, 85)).decode(),
@@ -238,10 +241,31 @@ class Pipeline:
                         and not re.search(r"push|start", c.target or "")}
         return out
 
+    def _mask_axis(self, recipe, recipes, values: dict) -> tuple:
+        """Mask baseline: the only use of the region's axis. A hand lowered onto a grasp point the region placed closes
+        across the region's principal axis (eef_y at 90 deg to it), as ON does with its measured axis. Nothing else."""
+        g, grasps = self.grounder, self._grasp_names(recipes)
+        hits = [c for c in recipe.controllers if c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z"
+                and c.target in grasps and c.target in g.mask_measured and c.target in self.store.kps
+                and self.store.kps[c.target].axis is not None]
+        if not hits:
+            return recipe, values
+        recipe, values = recipe.model_copy(deep=True), dict(values)
+        for c in hits:
+            recipe.controllers = [x for x in recipe.controllers
+                                  if not (x.type == "YawAlign" and x.stage == c.stage and x.arm == c.arm)]
+            name = f"mask_yaw_{c.arm}_{c.stage}"
+            recipe.controllers.append(ControllerSpec(type="YawAlign", source="eef_y", target=f"{c.target}_axis", param=name,
+                                                     priority=2, stage=c.stage, arm=c.arm))
+            values[name] = 90.0
+        return recipe, values
+
     def _apply_geometry(self, recipe, recipes, values: dict) -> tuple:
         """Make the plan use what was measured: (1) a searched grasp has a required finger direction and a safe depth;
         (2) a square opening over a square post must be turned square to it."""
         g = self.grounder
+        if isinstance(g, VisionGrounder) and g.mask:
+            return self._mask_axis(recipe, recipes, values)
         if not isinstance(g, VisionGrounder) or not g.geometric:
             return recipe, values
         recipe, values = recipe.model_copy(deep=True), dict(values)

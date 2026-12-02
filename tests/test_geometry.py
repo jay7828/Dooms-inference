@@ -66,3 +66,22 @@ def test_nothing_to_measure_returns_none():
     obs = scene()
     assert g.top_layer(obs, *px(obs, [-0.1, 0.25, 0.0])) is None
     assert g.opening_centre(obs, *px(obs, [0.2, 0.2, 0.04])) is None
+
+
+def test_mask_region_is_generic_and_colour_cut():
+    """Mask baseline: the region under the pixel, cut by colour and height steps; centroid on its top, principal axis."""
+    obs = scene()
+    rgb = np.full(obs.rgb.shape, 200, np.uint8)
+    p = g.points_world(obs, *np.nonzero(np.ones(obs.depth.shape, bool))[::-1]).reshape(*obs.depth.shape, 3)
+    handle = (p[..., 0] > 0.044) & (p[..., 0] < 0.094) & (np.abs(p[..., 1]) < 0.016) & (p[..., 2] > 0.01)
+    rgb[(p[..., 2] > 0.01) & ~handle] = (150, 40, 40)          # frame, post, cube: red
+    rgb[handle] = (40, 40, 150)                                  # handle: blue
+    obs = RGBDObservation(rgb, obs.depth, obs.camera)
+    pos, axis, region = g.mask_region(obs, *px(obs, [0.07, 0.005, 0.02]))     # on the handle -> the handle alone
+    assert np.linalg.norm(pos[:2] - [0.069, 0.0]) < 0.004 and abs(pos[2] - 0.02) < 0.004
+    assert abs(axis[0]) > 0.98 and region.sum() > 50
+    pos, _, _ = g.mask_region(obs, *px(obs, [-0.2, 0.0, 0.13]))               # post: its top face
+    assert np.linalg.norm(pos[:2] - [-0.2, 0]) < 0.004 and abs(pos[2] - 0.13) < 0.004
+    pos, _, _ = g.mask_region(obs, *px(obs, [0.21, 0.19, 0.04]))              # cube, pixel off-centre: its centre
+    assert np.linalg.norm(pos[:2] - [0.2, 0.2]) < 0.003
+    assert g.mask_region(obs, *px(obs, [-0.3, 0.3, 0.0])) is None             # bare table: nothing

@@ -466,3 +466,72 @@ def handle_section(obs: RGBDObservation, uv, seed_px: float = 60.0, bin_m: float
         near = use & (np.abs(t - x) < 0.015)
         return np.array([*(c + axis * x), float(np.percentile(p[near, 2], 85))])
     return at(inner), at(free)
+
+
+MASK_DZ = 0.010          # m: a height step bigger than this between neighbouring pixels separates two regions
+MASK_LAB = 20.0          # CIELAB distance from the seed's colour still counted as the same region
+MASK_MIN_PX = 30         # px: a smaller region is noise
+MASK_MAX = 0.30          # m: a wider region is not one object (a merge with the table edge, an arm, ...)
+
+
+def mask_region(obs: RGBDObservation, u: float, v: float):
+    """Generic segmentation baseline (`pipeline.geometric_grounding_mode: mask`): (position, axis, region mask) of the
+    region the pixel lands on, or None. It knows nothing about any object or part; the steps are:
+
+      1. height map from depth (table = 0); pixels between MIN_H and MAX_H are "above the table";
+      2. seed = the above-table pixel nearest to (u, v), at most SEED_PX away (none: None); seed colour = median CIELAB
+         colour of the above-table pixels in the 5x5 window around it;
+      3. candidates = above-table pixels whose colour is within MASK_LAB of the seed colour and that have no height step
+         larger than MASK_DZ to any 4-neighbour (depth edges cut regions apart);
+      4. region = the 4-connected component of the candidates containing (or, failing that, nearest to) the seed;
+         rejected (None) if it has fewer than MASK_MIN_PX pixels, touches the image border or spans more than MASK_MAX;
+      5. top surface = region pixels within TOP_TOL of the region's 95th-percentile height z_top;
+         position = mean x, y of the top-surface pixels on the plane z = z_top, at height z_top;
+      6. axis = principal horizontal axis (largest-eigenvalue eigenvector of the x, y covariance) of the top surface.
+    """
+    if obs.depth is None:
+        return None
+    h, w = obs.depth.shape
+    z = _height(obs)
+    occ = (z > MIN_H) & (z < MAX_H)
+    ys, xs = np.nonzero(occ)
+    if len(ys) == 0:
+        return None
+    d2 = (xs - u) ** 2 + (ys - v) ** 2
+    k = int(np.argmin(d2))
+    if d2[k] > SEED_PX ** 2:
+        return None
+    sy, sx = int(ys[k]), int(xs[k])
+    lab = cv2.cvtColor(np.ascontiguousarray(obs.rgb[..., :3]), cv2.COLOR_RGB2LAB).astype(np.float32)
+    win = (slice(max(0, sy - 2), sy + 3), slice(max(0, sx - 2), sx + 3))
+    seed_col = np.median(lab[win][occ[win]], axis=0)
+    step = np.zeros((h, w), bool)
+    dx = np.abs(np.diff(z, axis=1)) > MASK_DZ
+    dy = np.abs(np.diff(z, axis=0)) > MASK_DZ
+    step[:, 1:] |= dx
+    step[:, :-1] |= dx
+    step[1:] |= dy
+    step[:-1] |= dy
+    cand = occ & ~step & (np.linalg.norm(lab - seed_col, axis=2) < MASK_LAB)
+    n, cc = cv2.connectedComponents(cand.astype(np.uint8), connectivity=4)
+    if n < 2:
+        return None
+    cy, cx = np.nonzero(cand)
+    j = int(np.argmin((cx - sx) ** 2 + (cy - sy) ** 2))
+    if (cx[j] - sx) ** 2 + (cy[j] - sy) ** 2 > SEED_PX ** 2:
+        return None
+    region = cc == cc[cy[j], cx[j]]
+    if region.sum() < MASK_MIN_PX or region[0].any() or region[-1].any() or region[:, 0].any() or region[:, -1].any():
+        return None
+    z_top = float(np.percentile(z[region], 95))
+    ry, rx = np.nonzero(region)
+    if np.ptp(to_plane(obs, np.stack([rx, ry], 1).astype(float), z_top), axis=0).max() > MASK_MAX:
+        return None
+    ty, tx = np.nonzero(region & (z > z_top - TOP_TOL))
+    xy = to_plane(obs, np.stack([tx, ty], 1).astype(float), z_top)
+    c = xy.mean(axis=0)
+    axis = None
+    if len(xy) >= 3:
+        vals, vecs = np.linalg.eigh(np.cov((xy - c).T))
+        axis = np.array([*vecs[:, int(np.argmax(vals))], 0.0])
+    return np.array([*c, z_top]), axis, region

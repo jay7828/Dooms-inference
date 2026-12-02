@@ -54,6 +54,18 @@ def draw_points(rgb: np.ndarray, points: dict[str, tuple[float, float]]) -> np.n
     return img
 
 
+def draw_regions(rgb: np.ndarray, regions: dict) -> np.ndarray:
+    """Mask baseline record: each region tinted, its top-surface centre (dot) and principal axis (line)."""
+    img = np.ascontiguousarray(rgb.copy())
+    for name, (mask, c, e) in regions.items():
+        img[mask] = (0.5 * img[mask] + 0.5 * np.array([60, 200, 255])).astype(np.uint8)
+        c, e = tuple(int(round(x)) for x in c), tuple(int(round(x)) for x in e)
+        cv2.line(img, c, e, (255, 255, 0), 2, cv2.LINE_AA)
+        cv2.circle(img, c, 4, (255, 60, 60), -1, cv2.LINE_AA)
+        cv2.putText(img, name, (c[0] + 7, c[1] - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 60, 60), 1, cv2.LINE_AA)
+    return img
+
+
 def encode_jpeg(rgb: np.ndarray, quality: int = 80) -> bytes:
     ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:

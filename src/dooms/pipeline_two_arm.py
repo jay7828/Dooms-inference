@@ -217,6 +217,8 @@ class TwoArmPipeline(Pipeline):
         """What was measured decides how a bar is gripped: fingers across it, at a safe depth; and a hand that reaches for
         something the OTHER hand holds in the air comes in slanted (two vertical hands side by side would collide)."""
         self._relook(recipe)
+        if getattr(self.grounder, "mask", False):
+            recipe, values = self._mask_axis(recipe, recipes, values)
         recipe, values = recipe.model_copy(deep=True), dict(values)
         measured = getattr(self.grounder, "measured", set())
         grasps = self._grasp_names(recipes)
@@ -251,6 +253,8 @@ class TwoArmPipeline(Pipeline):
                             back = max(values[c.param], 0.08)
                             values[c.param], values[f"geo_back_{c.arm}"] = back, back * (1 if c.arm == 1 else -1)
                             x.param = f"geo_back_{c.arm}"
+            elif getattr(self.grounder, "mask", False):
+                continue                                  # mask baseline: its axis is used by _mask_axis only
             elif c.target in measured and kp.axis is not None:
                 set_rot("YawAlign", "eef_y", f"{c.target}_axis", c.arm, c.stage, 90.0, lambda x: x.type == "YawAlign")
                 if not any(x.type == "AxisAlign" and x.arm == c.arm and x.stage == c.stage for x in recipe.controllers):

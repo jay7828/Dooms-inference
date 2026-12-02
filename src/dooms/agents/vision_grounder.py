@@ -41,6 +41,10 @@ class VisionGrounder(Agent):
         self.workspace = None          # two arms: ((x0, x1), (y0, y1), (z0, z1)) the hands can act in; the rest is not shown
         self.geometric = True          # centre-type keypoints: the model picks the face, depth measures its centre
         self.table_repoints = 0        # points re-asked because they landed on the bare table
+        # baseline (geometric_grounding_mode: mask, only with geometric off): the pointed object's generic region
+        self.mask = False
+        self.mask_measured: set[str] = set()   # keypoints placed by the region (position + principal axis)
+        self.mask_regions: dict[str, tuple] = {}   # name -> (region mask, centre pixel, axis end pixel) for the record
 
     # -- pointing ---------------------------------------------------------------------------
     def _point(self, image: np.ndarray, reqs: list[KeypointRequest], grid: int, label: str,
@@ -127,6 +131,22 @@ class VisionGrounder(Agent):
         self.measured.add(r.name)
         return new
 
+    def _mask_point(self, obs: RGBDObservation, r: KeypointRequest, kp: Keypoint, u: float, v: float) -> Keypoint:
+        """Generic segmentation baseline: the region the pixel lands on (geometry.mask_region) gives the position (its top
+        surface's centroid) and the axis (its principal horizontal axis). Same skips as OFF has no measurement for: no
+        depth, areas to wipe, points meant for the bare table. No region: the model's own point, as OFF."""
+        self.mask_measured.discard(r.name)
+        if obs.depth is None or r.name in self.wipe_names or (_about_table(r) and r.name not in self.grasp_names):
+            return kp
+        got = geometry.mask_region(obs, u, v)
+        if got is None:
+            return kp
+        pos, axis, region = got
+        self.mask_measured.add(r.name)
+        px = geometry.to_pixel(obs, np.array([pos, pos + 0.03 * (axis if axis is not None else np.zeros(3))]))
+        self.mask_regions[r.name] = (region, tuple(px[0]), tuple(px[1]))
+        return Keypoint(r.name, pos, np.array([0.0, 0.0, 1.0]), axis, 180.0)
+
     def _fits(self, obs: RGBDObservation, kp: Keypoint) -> bool:
         """A snapped face is graspable at its centre if it is narrower than the gripper opening."""
         u, v = geometry.to_pixel(obs, kp.pos[None])[0]
@@ -167,6 +187,7 @@ class VisionGrounder(Agent):
         coarse, obs = self._point_workspace(requests, obs)
         out: dict[str, Keypoint] = {}
         self.last_pixels = {}
+        self.mask_regions = {}
         for r in requests:
             u, v, visible = coarse[r.name]
             if r.name in self.pair_names:                    # only "which object" is needed: depth finds its handle
@@ -197,6 +218,8 @@ class VisionGrounder(Agent):
                 raise GroundingError(f"{r.name}: {e}") from e
             if self.geometric:
                 kp = self._measure(obs, r, kp, u, v)
+            elif self.mask:
+                kp = self._mask_point(obs, r, kp, u, v)
             self.last_pixels[r.name] = (u, v)
             out[r.name] = kp
         return out
