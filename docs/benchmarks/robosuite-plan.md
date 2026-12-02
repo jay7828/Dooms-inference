@@ -234,3 +234,97 @@ Phases 2-3 are planned only after G5.
 
 `docs/benchmarks/robosuite-results.md`: table per task (n, solved, 95% CI, calls, cost, time), the 7-task mean with
 "not attempted" rows, protocol differences vs AMP1, and the commit/model/CaP-X versions.
+
+## Geometric grounding (2026-12-01, branch feat/geometric-grounding, $0: no model calls; NOT a benchmark result)
+
+Cause of the low accuracy, measured from the saved start scenes of the counted runs: Claude names the right object but
+its pixel is off. Stack success by error of the green cube's point: 0-10 mm 82/82, 10-20 mm 39/45, 20-30 mm 4/8, more 1/4.
+Nut: the hole centre was off by 3-6 cm in most cases, the peg's point was often on its side, grasps were on the frame.
+Two code faults added to it: a neighbour's keypoint within 6 cm was attached to the hand at grasp, and the robot's own hand
+was counted as an obstacle.
+
+Change: the model says what it means, depth measures where it is (`perception/geometry.py`, `snap_to_face_centre`):
+centre of a face, centre of an opening, top of a post, and a spot where both fingers fit. Falls back to the model's point.
+
+Counterfactual replay (`scripts/capgym/replay.py`: Claude's saved plans and pixels, same start scenes, today's code):
+| Task | geometry off | geometry on |
+|---|---|---|
+| nut assembly (37 episodes with a saved plan) | 0/37, 0/37 | 30/37 (three identical repeats) |
+| cube stack (100, three repeats) | 85, 86, 86 | 95, 93, 96 |
+| scripted nut insertion, 12 px pointing noise | 1/20 | 16/20 |
+
+Limits: these episodes were seen during development; a replayed Claude cannot react; cube sizes are re-randomised by
+robosuite so cube replays are approximate; restack could not be replayed faithfully (off: 52 vs 62 saved); simulated depth
+is perfect (the geometry itself was also checked with 1-2 mm depth noise).
+
+### Verify-and-retry and nut fixes (2026-12-01, $0, NOT a benchmark result)
+Traced causes fixed generically: fingertips pressing on the table (up to 214 N) jammed while closing -> unload first; wrist
+joint limit ignored when choosing a symmetric turn; held object carried too low; plans that forgot to keep the gripper down or
+hovered the handle instead of the opening; Insert could wander and still report success; grasp search left no room beside
+the fingers. New: after a contact placement or insertion, look from a clear position and redo the stage if it fell.
+
+| Test | Result |
+|---|---|
+| nut replay (Claude's saved plans) | 37/37 in five runs |
+| stack replay | 94, 96, 95 before the last check fix, 98 after |
+| lift replay | 97/98 (the miss is a v4 plan that releases the cube) |
+| scripted nut insertion, 12 px noise, seeds 1000-1039 (20 of them used in development) | 38/40 |
+| fault injection: cube knocked off after release, check off / on | 0/20 / 20/20 |
+| same, no fault: solved / false alarms | 19/20 / 0 |
+| own scenes, scripted | see commit; 346/350 at v6 too |
+
+## v7 check run (2026-12-01, tag bench-robosuite-v7, live Claude, 15 new episodes per task, $10.03; a check, not the public score)
+
+lift 15/15, stack 15/15, restack 13/15, nut 15/15; 4-task mean 96.7%, 7-task mean 55.2% (3 tasks not attempted = 0).
+Both restack failures began with the plan: ep1 moved to the red cube while still holding the green one, ep8 put green
+back on red. Spend since the cap message: about $128.
+
+## Seven tasks (2026-12-01, branch feat/seven-tasks, $0: no model calls; NOT a benchmark result)
+
+Built: `Wipe` (area measured from the image, pressed sweep, look again and re-wipe), two-arm adapter / runtime / store /
+pipeline, per-arm controllers, bar measurement, re-measuring a held bar before the other hand takes it, slanted approach
+to a held object. Single-arm controller doc and skill schema are byte-identical to v7.
+
+End-to-end check with a stand-in for the model (hand-written plans, true features + pixel noise; `plan_check.py`):
+
+| Task | 0 px | 3 px | 6 px |
+|---|---|---|---|
+| spill_wipe | 30/30 (before the last fix) | 40/40 | 40/40 |
+| two_arm_lift | 30/30 | 30/30 | 30/30 |
+| two_arm_handover | 29/30 | 28/30 | 25/30 |
+
+Before the last wipe fix (slow descent ran into the time limit) the 3 px wipe check gave 59/60.
+Regression: v7-check replays lift, stack, nut 15/15 each; public-v4 nut 37/37; public-v4 stack 96 and 95 of 100 (v7's own
+code the same day: 95 and 97); scripted insertion 20/20; 115 tests. Restack cannot be replayed faithfully.
+
+To disclose: the two-arm controller doc and robot spec give generic handover guidance (which end to present, slanted
+approach) and the wiping spec says what a wipe plan looks like; written after reading these tasks' CaP-X prompts and
+oracle code, and while developing on these tasks' scenes. Nothing here shows that Claude writes such plans.
+
+## v8 smoke test (2026-12-01, label v8-smoke, dev, commit cd09488, live Claude, 5 episodes per new task, $3.11; never counted)
+
+spill_wipe 5/5 ($0.083/ep), two_arm_lift 5/5 ($0.170/ep), two_arm_handover 0/5 ($0.370/ep). Handover causes: Claude pointed at
+the table leg instead of the hammer handle (most episodes); wrong side of the midpoint / wrong turned vector in the carry step;
+handover too low (the instruction's z is in the arm-0 base frame, 0.11 m above our table frame).
+
+Fixed at $0 (not yet seen by live Claude): the grounder shows only the enlarged workspace; the taken end always faces the receiving
+arm and the giving hand stays on its side; the height conversion is a scene fact; a bar is measured on its top face only (the
+slanted view's side face biased it 10-16 mm sideways). Stand-in checks after the fixes: handover with Claude's carry mistakes,
+3 px: 37/40 (24/30 on the code before the top-face fix); handover with a good plan, 6 px: 38/40; lift 3 px: 40/40; 115 tests.
+
+## Handover retests and the v8 freeze (2026-12-01/02, dev runs, never counted)
+
+- v8-handover (commit 12d185f): 0/2, $0.91; three more episodes were lost to a network outage (no connection to Bedrock) and
+  say nothing. Cause: Claude marked both grip points on the hammer's head, or the free end on the head.
+- Fix: the model says which object; depth finds its handle and free end (`handle_section`), the receiving hand gets the free end.
+- v8-handover2 (commit 98c34b7): **5/5**, $0.77, 4-5 calls per episode. 95% CI 57-100%.
+- Every handover fix was designed after seeing live failures of this task; disclose with any result.
+
+Restack planning ($0, not yet seen by live Claude): two deterministic plan checks before anything moves: a gripper sent to a second
+object while holding the first; an object put down where it was picked up, or on the object that stands on it. At most two rounds;
+the reason goes back to the planner. On 544 saved plans (v3, v4, v6b, v7) they fire 7 times, all restack: both v7
+failures, one v4 failure, and 4 plans of episodes that ended solved; the two of those that were read had grabbed the lower cube.
+Regression: v7-check stack replays 159/165 (v7's own code 59/60; the check fired 0 times in the 6 replays inspected),
+lift and nut 15/15, new tasks 10/10 each in the stand-in check, 118 tests.
+
+Tag **bench-robosuite-v8**. Spend since the cap message: about $133.

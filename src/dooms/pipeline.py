@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import traceback
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import imageio
@@ -20,18 +21,27 @@ from .execution.compiler import compile_subtask
 from .execution.runtime import Runtime
 from .llm.base import LLMClient, Usage
 from .controllers.library import keypoint_of, referenced_keypoints
-from .llm.schemas import Decomposition, KeypointRequest, Subtask
+from .llm.schemas import ControllerSpec, Decomposition, KeypointRequest, Subtask
 from .advisor import make_advisor
 from .monitor import Monitor
 from .perception.keypoint_store import KeypointStore
 from .skills import Skill, SkillLibrary, generalize
 from .controllers.base import Context
+from .perception.backproject import points_world
+from .perception.geometry import stain_region
 from .perception.clearance import analyze_reach, describe
 from .perception.viz import draw_points, encode_jpeg
 from .sim.mujoco_env import MuJoCoEnv
 from .task import TaskSpec
 
 MAX_EPISODE_SIM_SECONDS = 240.0
+GRASP_TCP_MIN = 0.012          # m: never push the fingertips lower than this above the table for a searched grasp
+HOVER_MIN = 0.05              # m: carry a held opening at least this far above the post before inserting
+PUT_BACK = 0.03                # m: putting an object down this close to where it was picked up changes nothing
+MAX_PLAN_ROUNDS = 2
+WIPE_AGAIN = 4                 # go over what is left of a wiped area at most this many more times
+WIPE_FIRM, WIPE_MAX = 40.0, 90.0    # N: a wipe presses at least this hard; repeated ones harder, up to the maximum
+FELL = 0.02                   # m: a placed object this much lower than where it was let go has fallen
 HELD_SOURCE_RADIUS = 0.15      # m: keypoints a stage moves as held are attached at grasp if this close to the fingers
 
 
@@ -95,6 +105,9 @@ class Pipeline:
         self.paramset = ParameterSetter(llm, bc)
         self.grounder = (OracleGrounder(env) if pc["grounding"] == "oracle"
                          else VisionGrounder(llm, bc, refine_iters=pc["refine_iters"]))
+        if isinstance(self.grounder, VisionGrounder):
+            self.grounder.geometric = pc.get("geometric_grounding", True)
+            self.grounder.max_open, self.grounder.finger = env.max_width, env.profile.finger
         self.runtime = Runtime(env, cfg, env.q_home)
         self.monitor = Monitor(getattr(env, "grasp_min_width", env.profile.grasp_min_width))
         self.advisor = make_advisor(cfg)
@@ -109,6 +122,7 @@ class Pipeline:
         self.library = library
         self._infos: list[dict] = []
         self._recipes, self._current = None, 0
+        self._released: dict = {}      # held keypoints and where they were let go, until checked
         self._reobserved = False       # held offset keypoints already looked at again for the current grasp
         self._stage_start = 0          # recipe index where the current scene stage began (resume point for regrounds)
         self._plan_params = None
@@ -190,6 +204,9 @@ class Pipeline:
         if not todo:
             return
         obs = self.env.render("scene")
+        if isinstance(self.grounder, VisionGrounder):
+            self.grounder.grasp_names = self._grasp_names(recipes)
+            self.grounder.wipe_names = {c.target for r in recipes.recipes for c in r.controllers if c.type == "Wipe"}
         kps = self.grounder.ground(todo, obs)
         self.store.update(kps)
         pixels = getattr(self.grounder, "last_pixels", None)
@@ -207,6 +224,149 @@ class Pipeline:
                 self.res.grounding_err_mm.append(float(np.linalg.norm(kp.pos - gt_p) * 1000))
                 if kp.normal is not None:
                     self.res.normal_err_deg.append(float(np.degrees(np.arccos(np.clip(kp.normal @ gt_n, -1, 1)))))
+
+    @staticmethod
+    def _grasp_names(recipes) -> set[str]:
+        """Keypoints the fingers are lowered onto before closing (not pushes, where the gripper closes first)."""
+        out = set()
+        for r in recipes.recipes:
+            close = [c.stage for c in r.controllers if c.type == "Gripper" and c.action == "close"]
+            if close:
+                out |= {c.target for c in r.controllers if c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z"
+                        and c.target != "eef_tcp" and c.stage < min(close)
+                        and not re.search(r"push|start", c.target or "")}
+        return out
+
+    def _apply_geometry(self, recipe, recipes, values: dict) -> tuple:
+        """Make the plan use what was measured: (1) a searched grasp has a required finger direction and a safe depth;
+        (2) a square opening over a square post must be turned square to it."""
+        g = self.grounder
+        if not isinstance(g, VisionGrounder) or not g.geometric:
+            return recipe, values
+        recipe, values = recipe.model_copy(deep=True), dict(values)
+
+        def yaw(axis_of: str, deg: float, stage: int, override: bool):
+            cur = [c for c in recipe.controllers if c.type == "YawAlign" and c.stage == stage]
+            if cur and not override:
+                return
+            recipe.controllers = [c for c in recipe.controllers if c not in cur]
+            name = f"geo_yaw_{stage}"
+            recipe.controllers.append(ControllerSpec(type="YawAlign", source="eef_y", target=f"{axis_of}_axis", param=name,
+                                                     priority=2, stage=stage))
+            values[name] = deg
+
+        for c in list(recipe.controllers):
+            if c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z" and c.target in g.grasp_measured:
+                yaw(c.target, 90.0, c.stage, override=True)
+                if any(x.type == "Gripper" and x.action == "close" for x in recipe.controllers):
+                    z = float(self.store.kps[c.target].pos[2]) if c.target in self.store.kps else 0.02
+                    lowest = min(GRASP_TCP_MIN - z, -0.002)
+                    values[c.param] = float(np.clip(values[c.param], lowest, max(lowest, -0.006)))
+        for c in list(recipe.controllers):
+            if c.type == "Wipe":
+                values[c.param] = max(values[c.param], WIPE_FIRM)
+                if not any(x.type == "AxisAlign" and x.stage == c.stage for x in recipe.controllers):
+                    recipe.controllers.append(ControllerSpec(type="AxisAlign", source="eef_z", target="world_z",
+                                                             param="geo_flat", priority=2, stage=c.stage))
+                    values["geo_flat"] = 180.0
+        pairs = {(c.source, c.target) for r in recipes.recipes for c in r.controllers if c.type == "Insert"}
+        for c in list(recipe.controllers):
+            if (c.source, c.target) in pairs and c.type in ("PosAlign", "Insert"):
+                kp = self.store.kps.get(c.target)
+                if kp is not None and kp.axis is not None and c.target in g.measured:
+                    yaw(c.target, 0.0, c.stage, override=False)
+        # the point that is inserted is the point to hover over the post (not the handle the object is held by)
+        for src, dst in pairs:
+            for c in recipe.controllers:
+                if c.type == "PosAlign" and c.target == dst and c.source != src and c.source in self.store.held \
+                        and src in self.store.held:
+                    c.source = src
+        # a top-down gripper stays pointing down while it moves a held object, even if the plan forgot to say so
+        for st in {c.stage for c in recipe.controllers if c.type in ("PosAlign", "Insert") and c.source in self.store.held}:
+            if not any(c.type == "AxisAlign" and c.stage == st for c in recipe.controllers):
+                recipe.controllers.append(ControllerSpec(type="AxisAlign", source="eef_z", target="world_z",
+                                                         param="geo_down", priority=2, stage=st))
+                values["geo_down"] = 180.0
+        # carry up first, then across: at low height the held object would hit the post / the object it goes onto
+        zs = [c for c in recipe.controllers if c.type == "PosAlign" and c.axis == "z" and c.stage == 0
+              and c.source in self.store.held and c.target not in ("eef_tcp", c.source) and c.target in self.store.kps]
+        if zs and not any(c.type in ("Insert", "Force", "Gripper") and c.stage == 0 for c in recipe.controllers):
+            c = zs[0]
+            if (c.source, c.target) in pairs:
+                values[c.param] = max(values[c.param], HOVER_MIN)
+            s = self.env.state()
+            src, dst = self.store.snapshot([c.source], s)[c.source].pos, self.store.kps[c.target].pos
+            if src[2] < dst[2] + values[c.param] - 0.01 and np.linalg.norm(src[:2] - dst[:2]) > 0.06:
+                for x in recipe.controllers:
+                    x.stage += 1
+                recipe.controllers += [c.model_copy(update={"stage": 0})] + [
+                    x.model_copy(update={"stage": 0}) for x in recipe.controllers if x.type == "AxisAlign" and x.stage == 1]
+        return recipe, values
+
+    def _finish_wipe(self, recipe, name: str, values: dict) -> str | None:
+        """After a Wipe: look (from home) at what is left of each area and go over it again, pressing harder each time.
+        Returns what went wrong, or None."""
+        wipes = [c for c in recipe.controllers if c.type == "Wipe"]
+        for c in wipes:
+            kp = self.store.kps.get(c.target)
+            if kp is None or kp.colour is None:
+                continue
+            for k in range(WIPE_AGAIN + 1):
+                self.runtime.go_home()
+                left = stain_region(self.env.render("scene"), 0, 0, like=kp.colour)
+                if left is None:
+                    break
+                if k == WIPE_AGAIN:
+                    return f"part of '{c.target}' is still there after wiping it {k + 1} times"
+                self.store.kps[c.target] = replace(kp, pos=np.array([*left[0].mean(axis=0), 0.0]), region=left[0])
+                vals = {**values, c.param: min(max(values[c.param], WIPE_FIRM) * 1.25 ** (k + 1), WIPE_MAX)}
+                again = compile_subtask(recipe, name, vals)
+                out = self.runtime.run_subtask(again, lambda: self.store.snapshot([c.target], self.env.state()))
+                self.res.subtask_log.append({"plan": "wipe again", "subtask": recipe.subtask_id, "name": name, "attempt": k + 1,
+                                             "reason": out.reason, "ok": out.success, "sim_s": round(out.sim_seconds, 2),
+                                             "gripper_mm": 0.0, "verdict": f"{len(left[0])} px left", "script": again.to_text(),
+                                             "keypoints": {}})
+        return None
+
+    def _verify_release(self, recipes, i: int) -> str | None:
+        """After a contact placement or insertion was released: is the object still where it was let go? Looked at with
+        depth, from home if the arm hides it. Returns what went wrong, or None (also when it cannot be seen)."""
+        rel, self._released = self._released, {}
+        if not rel or not self.cfg["pipeline"].get("verify_release", True) or not isinstance(self.grounder, VisionGrounder):
+            return None
+        stages = self._stages(recipes)
+        before = [c for k, r in enumerate(recipes.recipes) if k <= i and stages[k] == stages[i] for c in r.controllers]
+        inserted = any(c.type == "Insert" for c in before)
+        if not inserted and not any(c.type == "Force" for c in before):
+            return None                                        # dropped on purpose (into a box): nothing to compare
+        for n, pos in rel.items():
+            if n not in self._grasp_names(recipes):
+                continue
+            # with the hand over the place the view of it is not reliable: move away before looking
+            over = np.linalg.norm(self.env.state().tcp_pos[:2] - pos[:2]) < 0.06
+            z = None if over else self._surface_at(pos[:2], pos[2] + 0.03)
+            if z is None:
+                self.runtime.go_home()
+                z = self._surface_at(pos[:2], pos[2] + 0.03)
+            if z is None:
+                continue
+            if inserted and z < 0.01:
+                return f"after release, nothing is at the place where '{n}' was inserted (it came off)"
+            if not inserted and z < pos[2] - FELL:
+                return (f"after release, '{n}' is not where it was placed: the surface there is {1000 * (pos[2] - z):.0f} mm "
+                        "lower (it fell)")
+        return None
+
+    def _surface_at(self, xy, below: float, r: float = 0.012) -> float | None:
+        obs = self._without_arm(self.env.render("scene"))
+        if obs.depth is None:
+            return None
+        h, w = obs.depth.shape
+        vs, us = np.mgrid[0:h, 0:w]
+        p = points_world(obs, us.ravel(), vs.ravel())[obs.depth.ravel() > 0]
+        # what is higher than the object can be is the arm, in front of the place
+        near = p[(np.linalg.norm(p[:, :2] - np.asarray(xy), axis=1) < r) & (p[:, 2] < below)]
+        return float(np.percentile(near[:, 2], 80)) if len(near) >= 10 else None
 
     def _wrist_refine(self, recipe) -> None:
         """Coarse-to-fine grounding: when the gripper is about to reach for a keypoint and already hovers near it,
@@ -270,11 +430,16 @@ class Pipeline:
         actions = [c.action for c in stage if c.name == "Gripper"]
         if "close" in actions and self.env.state().gripper_width >= self.monitor.min_grasp_width:
             s = self.env.state()
-            self.store.on_grasp(list(self.store.kps), s)
+            # a point the held object will be moved TO is on something else (the cube next to it): never attach it,
+            # however close, or the destination would travel with the hand
+            dest = self._held_targets()
+            self.store.on_grasp([k for k in self.store.kps if k not in dest], s)
             # keypoints this scene stage later MOVES as a held object (PosAlign source) are on the grasped object even
             # when farther from the fingers (the centre of a ring held by its handle): attach them too
             self.store.on_grasp([k for k in self._held_sources() if k in self.store.kps], s, radius=HELD_SOURCE_RADIUS)
         elif "open" in actions:
+            s = self.env.state()
+            self._released = {n: k.pos.copy() for n, k in self.store.snapshot(list(self.store.held), s).items()}
             self.store.on_release(self.env.state())
             self._reobserved = False
 
@@ -288,7 +453,7 @@ class Pipeline:
         s = self.env.state()
         if s.tcp_pos[2] < 0.08:                                    # not lifted clear yet
             return
-        names = [n for n, (r, _) in self.store.held.items() if np.linalg.norm((s.tcp_rot @ r)[:2]) > 0.02]
+        names = [n for n, (r, _) in self.store.held.items() if n not in getattr(self.grounder, "measured", ()) and np.linalg.norm((s.tcp_rot @ r)[:2]) > 0.02]
         if not names:
             return
         self._reobserved = True
@@ -308,6 +473,17 @@ class Pipeline:
                 self.res.subtask_log.append({"plan": "reobserve", "subtask": 0, "name": f"look again at held {n}",
                                              "attempt": 0, "reason": f"corrected by {moved * 1000:.0f} mm", "ok": True,
                                              "sim_s": 0.0, "gripper_mm": 0.0, "verdict": "", "script": "", "keypoints": {}})
+
+    def _held_targets(self) -> set[str]:
+        """Destination keypoints: PosAlign/Insert targets of a held point, other than that point itself."""
+        recipes = getattr(self, "_recipes", None)
+        if recipes is None:
+            return set()
+        stages = self._stages(recipes)
+        cur = stages[self._current]
+        return {c.target for i, r in enumerate(recipes.recipes) if stages[i] == cur and i >= self._current
+                for c in r.controllers if c.type in ("PosAlign", "Insert") and c.source and c.target
+                and c.source != "eef_tcp" and c.target not in ("eef_tcp", c.source)}
 
     def _held_sources(self) -> list[str]:
         """Object keypoints used as the moved point (PosAlign source) by subtasks of the current scene stage."""
@@ -342,6 +518,49 @@ class Pipeline:
         e = st.tcp_rot[:, 1][:2]
         return e / np.linalg.norm(e)
 
+    @staticmethod
+    def _busy_hand(recipes) -> str | None:
+        """A plan that sends the gripper to another object while it still holds the first one cannot work."""
+        holding = None
+        for r in recipes.recipes:
+            for st in sorted({c.stage for c in r.controllers}):
+                cs = [c for c in r.controllers if c.stage == st]
+                if holding:
+                    other = next((c.target for c in cs if c.type == "PosAlign" and c.source == "eef_tcp"
+                                  and c.target not in (None, "eef_tcp", holding)), None)
+                    if other:
+                        return (f"subtask {r.subtask_id} moves the gripper to '{other}' while it still holds the object grasped at "
+                                f"'{holding}'. The gripper can hold only one object: put the held object down where it should go "
+                                "(move the HELD keypoint there, lower it, release, retract) before approaching anything else.")
+                for c in cs:
+                    if c.type == "Gripper" and c.action == "open":
+                        holding = None
+                    elif c.type == "Gripper" and c.action == "close" and holding is None:
+                        holding = next((x.target for x in r.controllers if x.type == "PosAlign" and x.source == "eef_tcp"
+                                        and x.stage < st and x.target != "eef_tcp"), None)
+        return None
+
+    def _put_back(self, recipes) -> str | None:
+        """A plan that puts an object down where it was picked up changes nothing; and an object cannot be put on top of the
+        one that stands on it."""
+        grasps, i0 = self._grasp_names(recipes), self._stage_start
+        stages = self._stages(recipes)
+        for i, r in enumerate(recipes.recipes):
+            if i < i0 or stages[i] != stages[i0]:
+                continue
+            for c in r.controllers:
+                if c.type == "PosAlign" and c.axis == "x" and c.source in grasps and c.target not in (None, "eef_tcp", c.source):
+                    a, b = self.store.kps.get(c.source), self.store.kps.get(c.target)
+                    if a is not None and b is not None and np.linalg.norm(a.pos[:2] - b.pos[:2]) < PUT_BACK:
+                        if b.pos[2] > a.pos[2] + 0.015:
+                            return (f"'{c.target}' is directly ABOVE '{c.source}': that object stands on the one the plan picks up, so "
+                                    "it cannot be picked up and put on top of it. First move the upper object to a free place "
+                                    "(an empty spot on the table), then continue.")
+                        return (f"the plan picks up the object at '{c.source}' and puts it down at '{c.target}', which is where it was "
+                                "picked up: that changes nothing. Compare the arrangement the instruction asks for (which object "
+                                "must end up on or in which) with the arrangement in the image, and plan to reach the former.")
+        return None
+
     def _check_geometry(self, recipes, params) -> str | None:
         """A top-down gripper cannot point opposite to a sideways-facing surface (e.g. the cap of a bottle lying down)."""
         for recipe in recipes.recipes:
@@ -364,9 +583,21 @@ class Pipeline:
                             "straight down use AxisAlign(eef_z, world_z, 180) - never the measured normal of a curved surface.")
         return None
 
+    def _without_arm(self, obs):
+        """Blank the depth pixels of the robot's own hand (known from kinematics): it is not an obstacle."""
+        if obs.depth is None:
+            return obs
+        h, w = obs.depth.shape
+        vs, us = np.mgrid[0:h, 0:w]
+        p = points_world(obs, us.ravel(), vs.ravel())
+        t = self.env.state().tcp_pos
+        hand = (np.linalg.norm(p[:, :2] - t[:2], axis=1) < 0.12) & (p[:, 2] > t[2] - 0.02)
+        return replace(obs, depth=np.where(hand.reshape(h, w), 0.0, obs.depth).astype(obs.depth.dtype))
+
     def _check_obstacles(self, recipes, params) -> str | None:
         """Depth-based clearance check at every grasp target: would a finger hit a neighbouring object?"""
-        obs = self.env.render("scene")
+        obs = self._without_arm(self.env.render("scene"))
+        geo = isinstance(self.grounder, VisionGrounder) and self.grounder.geometric
         if obs.depth is None:                                   # RGB-only camera: no height map to check against
             return None
         for recipe in recipes.recipes:
@@ -379,8 +610,18 @@ class Pipeline:
                     targets.append(k)
             values = ParameterSetter.values_for(params, recipe.subtask_id)
             for k in targets:
-                res = analyze_reach(obs, self.store.kps[k].pos[:2], self._finger_dir(recipe, values),
-                                    finger=self.env.profile.finger)
+                if k in getattr(self.grounder, "grasp_measured", ()):      # the search already checked both fingers
+                    continue
+                fd = self._finger_dir(recipe, values)
+                res = analyze_reach(obs, self.store.kps[k].pos[:2], fd, finger=self.env.profile.finger)
+                kp = self.store.kps[k]
+                if res.get("blocked") and geo and kp.axis is not None and kp.axis_sym == 90.0:
+                    # a square face can be gripped across either pair of sides: use the free one, and commit to it
+                    other = np.array([-fd[1], fd[0]])
+                    if analyze_reach(obs, kp.pos[:2], other, finger=self.env.profile.finger).get("blocked") is False:
+                        kp.axis, kp.axis_sym = np.array([-other[1], other[0], 0.0]), 180.0
+                        self.grounder.grasp_measured.add(k)      # the yaw is now part of the grasp
+                        continue
                 if res.get("blocked"):
                     nearby = {n: kp.pos for n, kp in self.store.kps.items() if n != k}
                     return describe(res, k, nearby)
@@ -402,6 +643,10 @@ class Pipeline:
             self._ground_plan(recipes, tag, self._stage_keypoints(recipes, start))
         except (GroundingError, AgentError) as e:
             return f"grounding failed: {e}"
+        if start == 0 and not dec.clears_obstacle and self.cfg["pipeline"].get("plan_check", True):
+            wrong = self._busy_hand(recipes) or self._put_back(recipes)
+            if wrong:
+                return "PLAN: " + wrong
         if check_obstacles and self.cfg["pipeline"].get("obstacle_check", True):
             blocked = self._check_geometry(recipes, params) or self._check_obstacles(recipes, params)
             if blocked:
@@ -422,8 +667,10 @@ class Pipeline:
                         return f"grounding failed: {e}"
             sid, name = recipe.subtask_id, names[recipe.subtask_id]
             values = ParameterSetter.values_for(params, sid)
+            recipe, values = self._apply_geometry(recipe, recipes, values)
             script = compile_subtask(recipe, name, values)
-            req_names = [k.name for k in recipe.keypoints if k.name in self.store.kps]
+            req_names = [k for k in dict.fromkeys([k.name for k in recipe.keypoints] + list(referenced_keypoints(recipe.controllers)))
+                         if k in self.store.kps]
             for attempt in range(1 + pc["max_subtask_retries"]):
                 if self.env.state().t - self._t_start > MAX_EPISODE_SIM_SECONDS:
                     return "episode time budget exhausted"
@@ -446,6 +693,18 @@ class Pipeline:
                 self._final_ok[sid] = verdict.ok
                 if verdict.ok:
                     self.res.subtasks_ok += 1
+                    if any(c.type == "Wipe" for c in recipe.controllers):
+                        left = self._finish_wipe(recipe, name, values)
+                        if left:
+                            self._final_ok[sid] = False
+                            return left
+                    if self._released:
+                        fell = self._verify_release(recipes, i)
+                        if fell:
+                            self.emit({"type": "status", "text": fell})
+                            self.res.subtask_log[-1]["verdict"] = fell
+                            self._final_ok[sid] = False
+                            return fell
                     self._reobserve_held(recipes)
                     break
                 if attempt < pc["max_subtask_retries"] and out.reason == "timeout":
@@ -479,7 +738,7 @@ class Pipeline:
             self.env.record = bool(pc.get("record_video", False)) and self.run_dir is not None
             self._save("scene.png", self.env.render("scene").rgb)
             failure = None
-            replans_used, obstacle_rounds, plan_no = 0, 0, 0
+            replans_used, obstacle_rounds, plan_no, plan_rounds = 0, 0, 0, 0
             while True:
                 dec, recipes, params = self._plan(failure)
                 self._save(f"plan_{plan_no}.json", {"subtasks": dec.model_dump(), "recipes": recipes.model_dump(),
@@ -490,7 +749,7 @@ class Pipeline:
                         dec, recipes, params, tag=f"p{plan_no}" + (f"r{tries}" if tries else ""),
                         check_obstacles=(not dec.clears_obstacle) and obstacle_rounds < pc.get("max_obstacle_rounds", 2),
                         start=start)
-                    if failure is None or failure.startswith("OBSTACLE:") or "time budget" in failure:
+                    if failure is None or failure.startswith(("OBSTACLE:", "PLAN:")) or "time budget" in failure:
                         break
                     action = self.advisor.recovery(
                         failure, regrounds_used=tries, max_regrounds=pc.get("max_regrounds", 0), replans_used=replans_used,
@@ -517,6 +776,12 @@ class Pipeline:
                         self.runtime.go_home()
                         continue
                     break
+                if failure.startswith("PLAN:") and plan_rounds < MAX_PLAN_ROUNDS:
+                    plan_rounds += 1
+                    res.subtask_log.append({"plan": f"p{plan_no - 1}", "subtask": 0, "name": "plan check", "attempt": 0, "reason": failure,
+                                            "ok": False, "sim_s": 0.0, "gripper_mm": 0.0, "verdict": failure, "script": "", "keypoints": {}})
+                    failure = f"The proposed plan was rejected before it was executed (nothing has moved): {failure[5:].strip()}"
+                    continue
                 if failure.startswith("OBSTACLE:") and plan_no < 8:
                     obstacle_rounds += 1
                     res.obstacles.append(failure[len("OBSTACLE:"):].strip())

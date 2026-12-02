@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 
 from ..perception.camera import CameraParams, RGBDObservation
-from ..robots import FRANKA
+from ..robots import FRANKA, FRANKA_WIPER
 from ..task import TaskSpec
 from .base import RobotInterface, RobotState, SimEnv
 
@@ -54,6 +54,9 @@ READY_Q = np.array([0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853])
 CAPX_FRANKA = replace(FRANKA, scenes=(), pipeline={"wrist_refine": False})
 
 # Generic scene description, identical for every task (no per-task hints).
+CAPX_WIPER = replace(FRANKA_WIPER, scenes=(), pipeline={"wrist_refine": False})
+SCENE_CONTEXT_TOOL = ("Robot base is at x=0, y=0, x forward, z up, table top at z=0. A sponge is already attached to the "
+                      "end-effector (12 cm x 5 cm); there is no gripper.")
 SCENE_CONTEXT = ("Robot base is at x=0, y=0 (mounted about 0.11 m above the table), x forward, z up, table top at z=0. "
                  "The parallel gripper opens to at most 8.0 cm.")
 
@@ -77,10 +80,30 @@ class StepBudgetExhausted(RuntimeError):
     """The task's CaP-X step budget (robosuite horizon) is used up."""
 
 
+class EpisodeOver(RuntimeError):
+    """robosuite ended the episode before the step budget (solved, or a joint limit / arm collision in the wipe task)."""
+
+
 def make_task(name: str, instruction: str, keypoints: dict[str, str] | None = None) -> TaskSpec:
     """A Dooms task for a CaP-Gym task: the official instruction, no objects or predicates (CaP-X judges success)."""
     return TaskSpec(name=name, instruction=instruction, objects=[], keypoints=keypoints or {},
                     scene_context=SCENE_CONTEXT, success=[])
+
+
+def make_env(env_class: str, *a, **k) -> "CapxRobosuiteEnv":
+    """The adapter for a CaP-X environment class (one arm or two)."""
+    if env_class.rsplit(".", 1)[1] in ("RobosuiteTwoArmLiftEnv", "RobosuiteHandoverEnv"):
+        from .capx_two_arm import CapxTwoArmEnv
+        return CapxTwoArmEnv(env_class, *a, **k)
+    return CapxRobosuiteEnv(env_class, *a, **k)
+
+
+def make_pipeline(env, *a, **k):
+    if env.profile.arms == 2:
+        from ..pipeline_two_arm import TwoArmPipeline
+        return TwoArmPipeline(env, *a, **k)
+    from ..pipeline import Pipeline
+    return Pipeline(env, *a, **k)
 
 
 class CapxRobosuiteEnv(SimEnv, RobotInterface):
@@ -97,6 +120,9 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         self.max_steps = max_steps
         self.task, self.cfg = task, cfg
         self.profile = CAPX_FRANKA
+        if mujoco.mj_name2id(self.capx.robosuite_env.sim.model._model, mujoco.mjtObj.mjOBJ_JOINT, FINGER_JOINTS[0]) < 0:
+            self.profile, self.tool_size = CAPX_WIPER, CAPX_WIPER.tool
+            self.task = task = task.model_copy(update={"scene_context": SCENE_CONTEXT_TOOL})
         self.dims = self.profile.dims
         self.max_width = self.profile.max_width
         self.force_sensor = True
@@ -127,7 +153,9 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         self._qadr = np.array([m.jnt_qposadr[j] for j in jid])
         self._dadr = np.array([m.jnt_dofadr[j] for j in jid])
         self._lo, self._hi = m.jnt_range[jid, 0].copy(), m.jnt_range[jid, 1].copy()
-        self._fq = [m.jnt_qposadr[m.joint(n).id] for n in FINGER_JOINTS]
+        # a robot may carry a fixed tool (a wiping sponge) instead of a gripper: it has no finger joints
+        self.has_gripper = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, FINGER_JOINTS[0]) >= 0
+        self._fq = [m.jnt_qposadr[m.joint(n).id] for n in FINGER_JOINTS] if self.has_gripper else []
         self._hand = m.body(HAND_BODY).id
         self._grip = m.site(GRIP_SITE).id
         self._ft = m.site(FT_SITE).id
@@ -213,7 +241,8 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
         self.capx._set_gripper(1.0)
         self._width_cmd = self.max_width
         self.q_home = self.d.qpos[self._qadr].copy()     # CaP-X's start pose: keeps the arm out of its camera's view
-        self.q_posture = READY_Q.copy()                    # ... but reaches are shaped toward the ready pose
+        # ... but reaches are shaped toward the ready pose (a tool-only robot starts at a working posture already)
+        self.q_posture = READY_Q.copy() if self.has_gripper else self.q_home.copy()
         self.initial_qpos = self.d.qpos.copy()
         self.frames.clear()
         self.push_hint = {}
@@ -248,7 +277,7 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
 
     # ---------------------------------------------------------------- RobotInterface
     def _gripper_width(self) -> float:
-        return float(self.d.qpos[self._fq[0]] - self.d.qpos[self._fq[1]])
+        return float(self.d.qpos[self._fq[0]] - self.d.qpos[self._fq[1]]) if self.has_gripper else 0.0
 
     def _contact_wrench(self) -> np.ndarray:
         """Wrist wrench as an ideal F/T sensor would see it: the sum of all contact forces between the gripper and
@@ -301,6 +330,8 @@ class CapxRobosuiteEnv(SimEnv, RobotInterface):
     def step(self) -> None:
         if self.steps >= self.max_steps:
             raise StepBudgetExhausted(f"CaP-X step budget of {self.max_steps} steps used up")
+        if self.capx.robosuite_env.done:      # robosuite ended the episode itself (success, joint limit, arm collision)
+            raise EpisodeOver("the environment ended the episode")
         w = self._gripper_width()
         if w > self._width_cmd + WIDTH_TOL:
             self.capx._set_gripper(0.0)      # close

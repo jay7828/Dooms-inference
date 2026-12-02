@@ -27,7 +27,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-PHASE1 = ["cube_lifting", "cube_stack", "cube_restack", "nut_assembly"]
+ALL_TASKS = ["cube_lifting", "cube_stack", "cube_restack", "nut_assembly", "spill_wipe", "two_arm_lift", "two_arm_handover"]
 
 
 def git(*args) -> str:
@@ -46,8 +46,7 @@ def run_task(args) -> None:
     name, episodes, a, meta = args
     from dooms.config import deep_update, load_config
     from dooms.llm.factory import make_llm
-    from dooms.pipeline import Pipeline
-    from dooms.sim.capx_robosuite import CapxRobosuiteEnv, make_task
+    from dooms.sim.capx_robosuite import make_env, make_pipeline, make_task
 
     spec = yaml.safe_load((ROOT / "configs" / "capgym" / "robosuite.yaml").read_text())["tasks"][name]
     out = ROOT / "runs" / "capgym_robosuite" / a.label
@@ -55,7 +54,7 @@ def run_task(args) -> None:
     cfg = deep_update(load_config(), {"sim": {"control_hz": spec["control_freq"]},
                                       "pipeline": {"wrist_refine": False, "skill_library_dir": None,
                                                    "record_video": True}})
-    env = CapxRobosuiteEnv(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"], perturb=a.perturb)
+    env = make_env(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"], perturb=a.perturb)
     if a.self_calibrate:
         cal = env.self_calibrate()
         print(f"{name:<14} self-calibration: {cal.n_points} views, fit rms {1000 * cal.rms:.1f} mm", flush=True)
@@ -73,7 +72,7 @@ def run_task(args) -> None:
             env.reset(ep)
             np.save(_mk(run_dir) / "initial_qpos.npy", env.initial_qpos)      # audit: the scene this episode got
             llm = make_llm("bedrock", cfg, task, env, a.model)
-            res = Pipeline(env, llm, cfg, task, run_dir=run_dir).run(ep, reset=False)
+            res = make_pipeline(env, llm, cfg, task, run_dir=run_dir).run(ep, reset=False)
             rec |= {k: v for k, v in asdict(res).items() if k not in ("subtask_log", "advisor_log", "predicates")}
             rec["dooms_error"] = res.error
         except Exception as e:  # noqa: BLE001  a crash is a failure, with the reason kept
@@ -126,7 +125,7 @@ def summarise(label: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", nargs="+", default=PHASE1)
+    ap.add_argument("--tasks", nargs="+", default=ALL_TASKS)
     ap.add_argument("--episodes", type=int, default=3, help="episode indices 0..N-1 per task")
     ap.add_argument("--start", type=int, default=0, help="first episode index")
     ap.add_argument("--label", required=True)

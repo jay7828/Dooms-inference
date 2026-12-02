@@ -14,6 +14,8 @@ from .compiler import SubtaskScript
 
 
 STALL_SECONDS = 2.0      # a stage that has not moved (position or orientation) for this long is stuck
+PRESS_N = 5.0            # N: fingertips pressing on something below (the table) harder than this jam when closing
+PRESS_RAISE = 0.015      # m: raise at most this much to relieve it
 STALL_MOVE = 0.003       # ... 'moved' meaning more than 3 mm of end-effector pose change
 
 
@@ -26,6 +28,7 @@ class SubtaskResult:
     sim_seconds: float
     stages_done: int
     gripper_width: float = 0.0
+    widths: tuple = ()             # both grippers of a two-armed robot
 
 
 class Runtime:
@@ -63,8 +66,39 @@ class Runtime:
         self._q_des = None
         self.hold(0.3)
 
-    @staticmethod
-    def _choose_yaw_branches(stage, ctx: Context) -> None:
+    def _pressing(self, f0: float) -> bool:
+        return bool(getattr(self.robot, "force_sensor", False)) and float(self.robot.state().wrench[2]) - f0 > PRESS_N
+
+    def _unload(self, f0: float) -> None:
+        """Before the fingers close: if they press on the table, raise slowly until they do not. Fingertips held down by
+        friction jam half-way and the object is dragged instead of grasped."""
+        s0 = self.robot.state()
+        goal, R0 = s0.tcp_pos.copy(), s0.tcp_rot.copy()
+        while self._pressing(f0) and goal[2] - s0.tcp_pos[2] < PRESS_RAISE:
+            goal[2] += 0.001
+            for _ in range(2):
+                self._servo([self._hold_terms(self.robot.state(), goal, R0)])
+                self.robot.step()
+
+    def _only_depth_missing(self, stuck) -> bool:
+        """The stage reached its place and is stopped by contact below: only the height (or a slight tilt) is missing."""
+        return bool(stuck) and all((c.name == "PosAlign" and c.axis == "z" and c.source == "eef_tcp") or c.name == "AxisAlign"
+                                   for c in stuck)
+
+    def _wrist_cost(self, rot: float, p_goal, p_now) -> float:
+        """Penalty for a turn that would run the last (wrist) joint into its limit. Moving round the base already turns
+        the hand by the change of azimuth; the wrist makes up the rest."""
+        s = self.robot.state()
+        jz = float(self.robot.jacobian(s.tcp_pos)[1][2, -1])
+        if abs(jz) < 0.8:
+            return 0.0
+        azi = np.arctan2(p_goal[1], p_goal[0]) - np.arctan2(p_now[1], p_now[0])
+        q = s.q[-1] + (rot - azi) / jz
+        lo, hi = self.robot.joint_limits()
+        margin = min(q - lo[-1], hi[-1] - q)
+        return 0.0 if margin > 0.35 else 2.0 * (0.35 - margin)
+
+    def _choose_yaw_branches(self, stage, ctx: Context) -> None:
         """A stage that carries a held point OFFSET from the fingers (a ring held by its handle) to a target, while
         turning the gripper to a symmetric edge: the turn decides where the hand ends up. Among the equivalent
         orientations pick the one that keeps the hand nearest the robot base (reach), with a small cost per radian
@@ -74,7 +108,19 @@ class Runtime:
         s = ctx.state
         held = [c for c in stage if isinstance(c, PosAlign) and c.source != "eef_tcp" and c._r_tcp is not None]
         yaws = [c for c in stage if isinstance(c, YawAlign) and c._t is not None and c._sym < 360]
-        if not held or not yaws:
+        if not yaws:
+            return
+        if not held:                                            # empty hand: nearest turn the wrist can make
+            goal = s.tcp_pos.copy()
+            for c in stage:
+                if isinstance(c, PosAlign) and c.source == "eef_tcp" and c._target_pos is not None:
+                    n = axis_vector(ctx, c.axis)
+                    goal = goal + n * (float(n @ c._target_pos) + c.offset - float(n @ goal))
+            for y in yaws:
+                opts = sorted(y.branches(ctx), key=abs)
+                cost = [0.02 * abs(r) + self._wrist_cost(r, goal, s.tcp_pos) for r in opts]
+                if int(np.argmin(cost)) != 0:
+                    y.choose_branch(ctx, opts[int(np.argmin(cost))])
             return
         r_w = s.tcp_rot @ held[0]._r_tcp                        # fingers -> held point, world frame
         if np.linalg.norm(r_w[:2]) < 0.02:
@@ -89,7 +135,7 @@ class Runtime:
             for rot in y.branches(ctx):
                 cr, sr = np.cos(rot), np.sin(rot)
                 r_new = np.array([cr * r_w[0] - sr * r_w[1], sr * r_w[0] + cr * r_w[1], r_w[2]])
-                cost = float(np.linalg.norm((p - r_new)[:2])) + 0.02 * abs(rot)
+                cost = float(np.linalg.norm((p - r_new)[:2])) + 0.02 * abs(rot) + self._wrist_cost(rot, p - r_new, s.tcp_pos)
                 if best is None or cost < best[0]:
                     best = (cost, rot)
             y.choose_branch(ctx, best[1])
@@ -153,11 +199,18 @@ class Runtime:
         limit = c["max_subtask_seconds"] * (2 if any(isinstance(x, Insert) for st in script.stages for x in st) else 1)
         stages_done = 0
         provider = keypoints
-        for stage in script.stages:
+        f0 = float(self.robot.state().wrench[2]) if getattr(self.robot, "force_sensor", False) else 0.0
+        for i_stage, stage in enumerate(script.stages):
+            closes = any(c.gripper_command() is not None and c.name == "Gripper" and c.action == "close" for c in stage)
+            closes_next = i_stage + 1 < len(script.stages) and any(c.name == "Gripper" and c.action == "close"
+                                                                   for c in script.stages[i_stage + 1])
+            if closes and i_stage > 0:
+                self._unload(f0)
             keypoints = provider() if callable(provider) else provider
             ctx = Context(self.robot, self.robot.state(), keypoints, self.cfg, 0.0, self.dt)
             for ctl in stage:
                 ctl.on_stage_start(ctx)
+            limit += sum(c.seconds() * 1.5 for c in stage if c.name == "Wipe")     # a sweep takes as long as its area needs
             self._choose_yaw_branches(stage, ctx)
             grip = [g for g in (ctl.gripper_command() for ctl in stage) if g is not None]
             if grip:
@@ -178,7 +231,11 @@ class Runtime:
                 if len(window) == window.maxlen and ts > STALL_SECONDS + 0.5:
                     tctx = Context(self.robot, s, keypoints, self.cfg, ts, self.dt)
                     stuck = [ctl.describe() for ctl in stage if not ctl.finished(tctx)]
-                    if stuck and float(np.ptp(np.array(window), axis=0).max()) < STALL_MOVE:
+                    still = float(np.ptp(np.array(window), axis=0).max()) < STALL_MOVE
+                    if still and closes_next and self._pressing(f0) and self._only_depth_missing(
+                            [ctl for ctl in stage if not ctl.finished(tctx)]):
+                        break                                   # as low as it can go: grasp here (after unloading)
+                    if stuck and still:
                         why = ("stalled: no progress for 2 s, the target is probably out of reach or blocked "
                                f"(not converged: {'; '.join(stuck)})")
                         return SubtaskResult(script.subtask_id, script.name, False, why, s.t - t0, stages_done, s.gripper_width)

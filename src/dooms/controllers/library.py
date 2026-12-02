@@ -9,6 +9,7 @@ from .insert import Insert
 from .force import Force
 from .gripper import Gripper
 from .pos_align import PosAlign
+from .wipe import Wipe
 from .yaw_align import YawAlign
 
 CONTROLLER_LIBRARY_DOC = """\
@@ -76,18 +77,60 @@ _FORCE_DOC_START = "Force(axis, value)"
 _GRIPPER_DOC_START = "Gripper(action)"
 
 
-def controller_doc(max_width: float = 0.08, force_sensor: bool = True) -> str:
-    """CONTROLLER_LIBRARY_DOC for one robot: its gripper opening, and without the Force controller if it has no sensor."""
+WIPE_DOC = """\
+Wipe(target, f)
+  Cleans a whole AREA: presses the tool on the surface with `f` newtons and drags it back and forth until every part of
+  the area has been covered, then checks the area with the camera and goes over what is left. `target` is a keypoint on
+  the discoloured area itself (a stain, a spill): point at any spot that is clearly inside it. The area's full extent
+  and shape are MEASURED from the image, so ONE keypoint and ONE Wipe cover all of it; never build a sweep out of
+  PosAlign moves. Wipe commands x, y and z: do not put PosAlign in the same stage. Keep the tool flat with
+  AxisAlign(eef_z, world_z, 180) at priority 2 in that stage. Parameter name: f (newtons, firmly: 40-50).
+
+"""
+
+
+TWO_ARM_DOC = """
+TWO ARMS: every controller has a field `arm` (0 or 1): which arm moves, opens or closes. eef_tcp, eef_x, eef_y, eef_z
+mean THAT arm's hand. Controllers of both arms in the same stage run at the same time (so both hands can close, lift or
+move together). An arm without controllers in a stage stays where it is and keeps its grip.
+- Two hands lifting one object: both grasp (same subtask or one after the other), then ONE stage with
+  PosAlign(eef_tcp, eef_tcp, z, o_z) for arm 0 AND for arm 1 with the same value.
+- Known point `arms_midpoint`: on the table plane (z = 0) halfway between the two bases; no need to see it.
+- Handover of a long object (a tool with a handle): define one keypoint where the giving arm grips and another near
+  the FREE END of the same handle where the receiving arm will grip (both on the handle, at least 7 cm apart). Steps:
+  giving arm grasps and lifts; carries its held grip point to arms_midpoint (x offset about 0.06 m back toward its own
+  base, z offset = the handover height) while turning the free end toward the receiving arm with
+  YawAlign(<grip>__to__<free_end>, world_x, o_yaw): 0 deg points it along +x (toward arm 1), 180 deg along -x (toward
+  arm 0); receiving arm moves to hover at the free-end keypoint (it travels with the held object); receiving arm
+  moves in and closes; giving arm opens and, in a later stage, rises 0.15 m; the receiving arm keeps holding.
+- A hand that reaches for something the other hand holds comes in slanted: AxisAlign(eef_z, reach_in_1, 0) for arm 1,
+  AxisAlign(eef_z, reach_in_0, 0) for arm 0 (45 deg down and toward the other arm), instead of straight down.
+"""
+
+
+def controller_doc(max_width: float = 0.08, force_sensor: bool = True, tool: bool = False, arms: int = 1) -> str:
+    """CONTROLLER_LIBRARY_DOC for one robot: its gripper opening, without the Force controller if it has no sensor, and
+    with Wipe instead of Insert and Gripper if it carries a fixed wiping tool."""
     doc = CONTROLLER_LIBRARY_DOC
+    if tool:
+        a, b, c = doc.index("Insert(source, target, offset)"), doc.index(_GRIPPER_DOC_START), doc.index("Relative moves:")
+        assert a < b < c
+        return (doc[:a] + WIPE_DOC + doc[c:]).replace("With the gripper closed this is how an object is pushed.", "")
     if not force_sensor:
         a, b = doc.index(_FORCE_DOC_START), doc.index(_GRIPPER_DOC_START)
         doc = doc[:a] + ("Force: NOT AVAILABLE on this robot (no force sensor). Lower onto surfaces with a small PosAlign "
                          "z offset instead.\n\n") + doc[b:]
-    return doc.replace("{max_width}", f"{max_width:g}")
+    return doc.replace("{max_width}", f"{max_width:g}") + (TWO_ARM_DOC if arms == 2 else "")
 
 
 def build_controller(spec, values: dict[str, float]) -> Controller:
     """Instantiate a controller from a ControllerSpec-like object and resolved numeric parameters."""
+    c = _build(spec, values)
+    c.arm = getattr(spec, "arm", 0)
+    return c
+
+
+def _build(spec, values: dict[str, float]) -> Controller:
     t = spec.type
 
     def val(default=None):
@@ -107,6 +150,8 @@ def build_controller(spec, values: dict[str, float]) -> Controller:
         return Force(spec.axis or "-z", val(3.0), spec.priority, spec.stage)
     if t == "Insert":
         return Insert(spec.source, spec.target, val(0.0), spec.priority, spec.stage)
+    if t == "Wipe":
+        return Wipe(spec.target, val(10.0), spec.priority, spec.stage)
     if t == "Gripper":
         width = values.get(spec.param) if spec.param else None
         return Gripper(spec.action or "open", width, spec.priority, spec.stage)
@@ -114,7 +159,7 @@ def build_controller(spec, values: dict[str, float]) -> Controller:
 
 
 NON_KEYPOINT_NAMES = {"eef_tcp", "eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis",
-                      "world_x", "world_y", "world_z", "x", "y", "z"}
+                      "world_x", "world_y", "world_z", "x", "y", "z", "reach_in_0", "reach_in_1"}
 VECTOR_SUFFIXES = ("_normal", "_norm", "_axis")
 
 

@@ -3,12 +3,12 @@ from __future__ import annotations
 import re
 
 from ..controllers.library import controller_doc, keypoints_in, referenced_keypoints
-from ..llm.schemas import Decomposition, KeypointRequest, ParamSpec, SkillPlan, SkillRecipe, SkillRecipes
+from ..llm.schemas import Decomposition, KeypointRequest, ParamSpec, SkillPlan, SkillRecipe, SkillRecipes, ToolSkillPlan, TwoArmSkillPlan
 from ..skills import NAME_RE, Skill, SkillLibrary, generalize, instantiate
 from .base import Agent
 
-EEF_VECTORS = {"eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis", "world_x", "world_y", "world_z"}
-UNIT = {"PosAlign": "m", "AxisAlign": "deg", "YawAlign": "deg", "Force": "N", "Insert": "m", "Gripper": "m"}
+EEF_VECTORS = {"eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis", "world_x", "world_y", "world_z", "reach_in_0", "reach_in_1"}
+UNIT = {"PosAlign": "m", "AxisAlign": "deg", "YawAlign": "deg", "Force": "N", "Insert": "m", "Gripper": "m", "Wipe": "N"}
 
 
 class SkillGenerator(Agent):
@@ -16,6 +16,10 @@ class SkillGenerator(Agent):
 
     name = "skill_generator"
     schema = SkillPlan
+
+    def __init__(self, llm, bedrock_cfg):
+        super().__init__(llm, bedrock_cfg)
+        self.schema = ToolSkillPlan if self.robot.tool else TwoArmSkillPlan if self.robot.arms == 2 else SkillPlan
 
     def run(self, instruction: str, subtasks: Decomposition, vocab: dict[str, str], library: SkillLibrary | None = None,
             failure_context: str | None = None) -> tuple[SkillRecipes, list[dict]]:
@@ -25,17 +29,17 @@ class SkillGenerator(Agent):
         text = (f"Instruction: {instruction}\n\nSubtasks:\n{st}\n\nScene keypoint vocabulary "
                 f"(known keypoints you can use directly; each also has a <name>_normal surface-normal vector). You may also "
                 f"DEFINE new keypoints for places/things not listed:\n{kp}\n\n{lib_text}\n\n"
-                f"{controller_doc(self.robot.max_width, self.robot.force_sensor)}")
+                f"{controller_doc(self.robot.max_width, self.robot.force_sensor, self.robot.tool is not None, self.robot.arms)}")
         if failure_context:
             text += f"\nFAILURE CONTEXT: {failure_context}\n"
-        force = self.robot.force_sensor
-        plan = self.call([text], validate=lambda p: self.assemble(p, subtasks, vocab, library, force) and None,
+        kw = dict(allow_force=self.robot.force_sensor, tool=self.robot.tool is not None)
+        plan = self.call([text], validate=lambda p: self.assemble(p, subtasks, vocab, library, **kw) and None,
                          label="recipes", attempts=3)
-        return self.assemble(plan, subtasks, vocab, library, force)
+        return self.assemble(plan, subtasks, vocab, library, **kw)
 
     @classmethod
     def assemble(cls, plan: SkillPlan, subtasks: Decomposition, vocab: dict[str, str],
-                 library: SkillLibrary | None, allow_force: bool = True) -> tuple[SkillRecipes, list[dict]]:
+                 library: SkillLibrary | None, allow_force: bool = True, tool: bool = False) -> tuple[SkillRecipes, list[dict]]:
         """Turn the agent's choices into concrete recipes (instantiating stored skills), validating everything."""
         if [c.subtask_id for c in plan.choices] != [s.id for s in subtasks.subtasks]:
             raise ValueError("need exactly one choice per subtask, in order, with matching subtask_id")
@@ -83,7 +87,7 @@ class SkillGenerator(Agent):
             infos.append({"subtask_id": sid, "skill_name": ch.skill_name, "reused": from_library,
                           "role_bindings": dict(ch.role_bindings), "description": ch.description})
         out = SkillRecipes(recipes=recipes)
-        cls._check(out, subtasks, vocab, allow_force)
+        cls._check(out, subtasks, vocab, allow_force, tool)
         for info, rec in zip(infos, out.recipes):
             info["recipe"] = rec.model_copy(deep=True)
         return out, infos
@@ -91,7 +95,8 @@ class SkillGenerator(Agent):
     NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 
     @classmethod
-    def _check(cls, r: SkillRecipes, subtasks: Decomposition, vocab: dict[str, str], allow_force: bool = True):
+    def _check(cls, r: SkillRecipes, subtasks: Decomposition, vocab: dict[str, str], allow_force: bool = True,
+               tool: bool = False):
         if [x.subtask_id for x in r.recipes] != [s.id for s in subtasks.subtasks]:
             raise ValueError("need exactly one recipe per subtask, in order, with matching subtask_id")
         for rec in r.recipes:
@@ -115,6 +120,17 @@ class SkillGenerator(Agent):
                     raise ValueError(f"subtask {rec.subtask_id}: this robot has NO force sensor, so the Force controller is not "
                                      "available. Lower onto the surface with PosAlign and a small z offset instead "
                                      "(e.g. hold the object's keypoint at its own height + 0.003 m above the surface).")
+                if tool and c.type in ("Gripper", "Insert"):
+                    raise ValueError(f"subtask {rec.subtask_id}: this robot has a fixed wiping tool and no gripper: it cannot "
+                                     f"grasp, hold or release anything, so {c.type} is not available.")
+                if c.type == "Wipe":
+                    if not tool:
+                        raise ValueError(f"subtask {rec.subtask_id}: this robot has no wiping tool, so Wipe is not available.")
+                    if not c.target or not c.param:
+                        raise ValueError(f"subtask {rec.subtask_id}: Wipe needs a target keypoint and a symbolic param")
+                    c.source = None
+                    if any(x.type in ("PosAlign", "Force") and x.stage == c.stage for x in rec.controllers):
+                        raise ValueError(f"subtask {rec.subtask_id}: Wipe commands x, y and z itself: no PosAlign or Force in its stage.")
                 if c.type in ("PosAlign", "AxisAlign", "YawAlign", "Insert") and not (c.source and c.target):
                     raise ValueError(f"subtask {rec.subtask_id}: {c.type} needs source and target")
                 if c.type == "PosAlign" and (c.axis or "z") not in ("x", "y", "z"):
@@ -139,18 +155,19 @@ class SkillGenerator(Agent):
                                 "of one of your choices (a definition anywhere in the plan counts for all subtasks; "
                                 "it works for reused skills too) with a precise description of what to point at, e.g. "
                                 "'an empty spot on the table to the right of the box'.")
-                    if c.type == "YawAlign" and n not in ("eef_y", "eef_y_axis") and not (n or "").endswith("_axis") and "__to__" not in (n or ""):
+                    if c.type == "YawAlign" and n not in ("eef_y", "eef_y_axis") and not (n or "").endswith("_axis") and "__to__" not in (n or "") \
+                            and not (n in ("world_x", "world_y") and "__to__" in (c.source or "")):
                         raise ValueError(f"subtask {rec.subtask_id}: YawAlign source must be eef_y and target <keypoint>_axis")
                     if c.type == "AxisAlign" and n not in EEF_VECTORS and not (n or "").endswith(("_normal", "_norm")) and "__to__" not in (n or ""):
                         raise ValueError(f"subtask {rec.subtask_id}: AxisAlign vectors must be eef_z or <keypoint>_normal")
             motion = ("PosAlign", "AxisAlign", "YawAlign", "Force", "Insert")
             for g in (c for c in rec.controllers if c.type == "Gripper" and c.action == "close"):
-                if any(c.type in motion and c.stage == g.stage for c in rec.controllers):
+                if any(c.type in motion and c.stage == g.stage and c.arm == g.arm for c in rec.controllers):
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper(close) is in the same stage as motion controllers, so the "
                                      "fingers would close during the motion. Put the motion in stage 0 and Gripper(close) in stage 1.")
             for c in rec.controllers:
                 if c.type == "PosAlign" and c.source == "eef_tcp" and c.target == "eef_tcp" and c.axis == "z" and c.stage == 0 \
-                        and any(g.action == "open" and g.stage == 0 for g in rec.controllers if g.type == "Gripper"):
+                        and any(g.action == "open" and g.stage == 0 and g.arm == c.arm for g in rec.controllers if g.type == "Gripper"):
                     raise ValueError(f"subtask {rec.subtask_id}: retracting in the same stage as Gripper(open) would drag the object "
                                      "along. Open in stage 0, retract in stage 1.")
             # repair: request exactly the object keypoints the controllers reference; declare undeclared params

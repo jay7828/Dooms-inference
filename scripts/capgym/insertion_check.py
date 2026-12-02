@@ -31,6 +31,8 @@ from dooms.execution.runtime import Runtime  # noqa: E402
 from dooms.llm.schemas import ControllerSpec as C, SkillRecipe  # noqa: E402
 from dooms.perception.keypoint_store import KeypointStore  # noqa: E402
 from dooms.perception.backproject import pixel_ray  # noqa: E402
+from dooms.controllers.base import Keypoint  # noqa: E402
+from dooms.perception import geometry  # noqa: E402
 from dooms.perception.keypoints import lift_pixel  # noqa: E402
 from dooms.sim.capx_robosuite import CapxRobosuiteEnv, StepBudgetExhausted, make_task  # noqa: E402
 
@@ -38,6 +40,7 @@ H, HOLE, PEG = "nut_handle_top", "nut_hole_center", "peg_top"
 import os
 SLIDE = float(os.environ.get("SLIDE", "-0.105"))   # hole-centre target below the peg top (m)
 COMPLY = os.environ.get("COMPLY", "1") == "1"       # slide down with Comply on x, y instead of a stiff x, y target
+GEOM = os.environ.get("GEOM", "0") == "1"            # measure opening / post top / grasp spot from depth
 REOBSERVE = os.environ.get("REOBSERVE", "1") == "1"  # look again at the held hole after the lift
 
 
@@ -77,7 +80,14 @@ def run_episode(env, cfg, seed: int, noise: float, out: Path) -> dict:
         gt, _ = env.gt_keypoint(n)
         u, v = project(obs.camera, gt)
         kp = lift_pixel(obs, n, u + rng.normal(0, noise), v + rng.normal(0, noise))
-        if n != HOLE:          # the hole centre has no surface of its own: use the true point's height (dev only)
+        if GEOM:
+            pu, pv = project(obs.camera, gt)
+            pu, pv = pu + rng.normal(0, noise), pv + rng.normal(0, noise)
+            m = (geometry.opening_centre(obs, pu, pv) if n == HOLE else geometry.post_top(obs, pu, pv) if n == PEG
+                 else geometry.graspable_spot(obs, pu, pv, geometry.to_plane(obs, np.array([[pu, pv]]), 0.02)[0]))
+            if m is not None:
+                kp = Keypoint(n, m[0], np.array([0, 0, 1.0]), m[1], m[2] if len(m) > 2 else 180.0)
+        elif n != HOLE:          # the hole centre has no surface of its own: use the true point's height (dev only)
             kp.axis, kp.axis_sym = env.gt_axis(n)[0], (180.0 if n == H else 90.0)   # handle: 5 x 3.2 cm rectangle
         store.update({n: kp})
         err[n] = round(float(np.linalg.norm(kp.pos - gt)) * 1000, 1)
@@ -105,6 +115,11 @@ def run_episode(env, cfg, seed: int, noise: float, out: Path) -> dict:
                 u, v = project(o2.camera, env.gt_keypoint(HOLE)[0])
                 origin, ray = pixel_ray(o2.camera, u + rng.normal(0, noise), v + rng.normal(0, noise))
                 pos = origin + ray * (tracked[2] - origin[2]) / ray[2]
+                if GEOM:
+                    q = geometry.held_opening_centre(o2, *project(o2.camera, tracked), float(tracked[2]))
+                    err["held_measured"] = q is not None
+                    pos = tracked if q is None else q
+                err["held_hole_mm"] = round(float(np.linalg.norm((pos - env.gt_keypoint(HOLE)[0])[:2])) * 1000, 1)
                 err["reobserve_correction"] = round(store.reattach(HOLE, pos, s) * 1000, 1)
         runtime.hold(0.5)
     except StepBudgetExhausted as e:

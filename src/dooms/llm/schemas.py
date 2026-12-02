@@ -36,7 +36,7 @@ class ParamSpec(BaseModel):
 
 
 class ControllerSpec(BaseModel):
-    type: Literal["PosAlign", "AxisAlign", "YawAlign", "Force", "Insert", "Gripper"]
+    type: Literal["PosAlign", "AxisAlign", "YawAlign", "Force", "Insert", "Gripper", "Wipe"]
     source: str | None = Field(None, description="PosAlign: point to move (eef_tcp or a held keypoint). "
                                                  "AxisAlign: vector to rotate, e.g. eef_z. YawAlign: eef_y")
     target: str | None = Field(None, description="PosAlign: static reference point. AxisAlign: reference vector")
@@ -45,6 +45,7 @@ class ControllerSpec(BaseModel):
     action: Literal["open", "close", "width"] | None = None
     priority: int = 1
     stage: int = 0
+    arm: int = Field(0, ge=0, le=1, description="which arm moves: 0 or 1 (eef_tcp and eef_x/y/z are that arm's)")
 
 
 class SkillRecipe(BaseModel):
@@ -57,6 +58,21 @@ class SkillRecipe(BaseModel):
 
 class SkillRecipes(BaseModel):
     recipes: list[SkillRecipe]
+
+
+def _prune(node, drop_types: tuple[str, ...], drop_fields: tuple[str, ...]):
+    if isinstance(node, dict):
+        if isinstance(node.get("enum"), list) and "PosAlign" in node["enum"]:
+            node["enum"] = [t for t in node["enum"] if t not in drop_types]
+        for k in drop_fields:
+            if isinstance(node.get("properties"), dict) and "param" in node["properties"]:      # ControllerSpec
+                node["properties"].pop(k, None)
+        for v in node.values():
+            _prune(v, drop_types, drop_fields)
+    elif isinstance(node, list):
+        for v in node:
+            _prune(v, drop_types, drop_fields)
+    return node
 
 
 class SkillChoice(BaseModel):
@@ -74,7 +90,26 @@ class SkillChoice(BaseModel):
 
 
 class SkillPlan(BaseModel):
+    # as shown to a one-armed robot with a gripper: no Wipe, no choice of arm
     choices: list[SkillChoice]
+
+    @classmethod
+    def model_json_schema(cls, *a, **k):
+        return _prune(super().model_json_schema(*a, **k), ("Wipe",), ("arm",))
+
+
+class ToolSkillPlan(SkillPlan):
+    # ... to a robot with a fixed wiping tool
+    @classmethod
+    def model_json_schema(cls, *a, **k):
+        return _prune(BaseModel.model_json_schema.__func__(cls, *a, **k), ("Gripper", "Insert"), ("arm",))
+
+
+class TwoArmSkillPlan(SkillPlan):
+    # ... to a robot with two arms
+    @classmethod
+    def model_json_schema(cls, *a, **k):
+        return _prune(BaseModel.model_json_schema.__func__(cls, *a, **k), ("Wipe",), ())
 
 
 # ---- 03 Parameter Setter ------------------------------------------------------------------
