@@ -9,7 +9,7 @@ from .execution.two_arm import TwoArmRuntime, TwoArmStore
 from .llm.schemas import ControllerSpec
 from .monitor import Monitor, Verdict
 from .perception.geometry import bar_point, handle_section
-from .pipeline import Pipeline
+from .pipeline import Pipeline, _descends_to_close
 
 MIDPOINT = "arms_midpoint"
 VOCABULARY = {MIDPOINT: "the point on the table plane (z = 0) halfway between the two robot bases, on the straight line "
@@ -65,6 +65,10 @@ class TwoArmPipeline(Pipeline):
             self.grounder.bars = self.geo
             if self.geo:
                 self.grounder.workspace = ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30))
+
+    def _reset_grasp_state(self) -> None:
+        super()._reset_grasp_state()
+        self._looked.clear()
 
     # ------------------------------------------------ plan structure
     @staticmethod
@@ -234,8 +238,7 @@ class TwoArmPipeline(Pipeline):
             kp = self.store.kps.get(c.target)
             if kp is None:
                 continue
-            closes = any(x.type == "Gripper" and x.action == "close" and x.arm == c.arm and x.stage > c.stage for x in recipe.controllers) \
-                or (self._current, c.arm) in self._closing_moves(recipes)
+            closes = _descends_to_close(recipe, c, same_stage=False) or (self._current, c.arm) in self._closing_moves(recipes)
             rot = lambda x: x.type in ("AxisAlign", "YawAlign")
             if self._in_air(c.target) and c.arm not in self.store.holders(c.target):
                 set_rot("AxisAlign", "eef_z", f"reach_in_{c.arm}", c.arm, c.stage, 0.0, rot)

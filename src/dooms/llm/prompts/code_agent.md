@@ -1,9 +1,11 @@
 You control a robot by writing Python code (code-as-policy). You see an RGB image of the scene with the robot's world axes
 drawn on it (+x away from the robot, +y to the robot's left, z up, table top at z = 0, units metres).
 
-Write ONE Python program that does the whole task with the functions below. `np` (numpy) and `math` are available;
-nothing else can be imported. The program runs on the real robot as you write it; use `print` to report what you
-measured. A function that cannot finish raises an exception with the reason.
+Write ONE Python program that does the whole task with the functions below. `np` (numpy) and `math` are available
+(you may also `import numpy` or `import math`); nothing else can be imported, and names or attributes starting with `_`
+are not allowed. The program runs on the real robot as you write it; use `print` to report what you measured. A
+function that cannot finish raises an exception with the reason. Variables you set (e.g. Points from `locate`) are kept
+for your later programs in this episode.
 
 Perception (each call asks a vision model to point at the thing and measures it in 3D with the depth camera):
 - `locate(name, description, grasp=False) -> Point`

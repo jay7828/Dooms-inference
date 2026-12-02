@@ -35,9 +35,11 @@ class Insert(PosAlign):
     name = "Insert"
 
     def __init__(self, source: str, target: str, offset: float, priority: int = 1, stage: int = 0):
-        # an insertion always goes down until the object rests (seated); `offset` only sets the minimum depth, so a
-        # too-shallow value cannot leave a ring perched near the top of its post. MAX_DEPTH is a safety stop.
-        super().__init__(source, target, "z", min(float(offset), -MAX_DEPTH), priority, stage)
+        # an insertion always goes down until the object rests (seated), at most MAX_DEPTH below the target (a safety
+        # stop). The plan's `offset` is not used for the depth: a too-shallow value would leave a ring perched near the
+        # top of its post, and a deeper one would pass the safety stop.
+        super().__init__(source, target, "z", -MAX_DEPTH, priority, stage)
+        self.requested = float(offset)          # what the plan asked for (kept for the log)
         self._acc: list[np.ndarray] = []
         self._bias: np.ndarray | None = None
         self._z_hist: deque = deque()
@@ -45,12 +47,14 @@ class Insert(PosAlign):
         self._phase = 0.0
         self._seated = False
         self._jiggle_t0: float | None = None
+        self.start_width: float | None = None
 
     def on_stage_start(self, ctx: Context) -> None:
         super().on_stage_start(ctx)
         self._acc, self._bias, self._z_hist, self._phase, self._seated = [], None, deque(), 0.0, False
         self._jiggle_t0 = None
         self._center = self._source_now(ctx)[:2].copy()
+        self.start_width = float(ctx.state.gripper_width)     # held at the start? (an empty hand cannot insert anything)
 
     def term(self, ctx: Context) -> TaskTerm | None:
         f = ctx.state.wrench[:3]
@@ -109,4 +113,4 @@ class Insert(PosAlign):
         return bool(near) and (self._seated or abs(self._error(ctx)[1]) < ctx.cfg["execution"]["pos_tol"])
 
     def describe(self) -> str:
-        return f"Insert({self.source}, {self.target}, offset={self.offset:+.3f} m, max {F_MAX:.0f} N, spiral search)"
+        return f"Insert({self.source}, {self.target}, plan offset {self.requested:+.3f} m, at most {-self.offset:.2f} m down, max {F_MAX:.0f} N, spiral search)"
