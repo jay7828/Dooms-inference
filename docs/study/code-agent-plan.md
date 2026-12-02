@@ -1,5 +1,7 @@
 # Second agent (code-as-policy): plan (written 2026-12-02, before any counted run of it)
 
+> **Credit:** the same four-agent, task-axis design was published first as GTA-2 (Seker, Aggarwal, Wickramarachchi, Francis, Kroemer, [arXiv 2609.09808](https://arxiv.org/abs/2609.09808); see also GTA-1, [arXiv 2505.11680](https://arxiv.org/abs/2505.11680)). We credit it as prior work and do not claim the design as new; what this repository adds is listed under [Credit and prior work](https://github.com/jay7828/Dooms-inference#credit-and-prior-work).
+
 Question: does geometric measurement in perception help a different, simpler agent too? The second agent
 (src/dooms/code_agent.py) is one Claude Sonnet 4.5 model writing a Python program against a small robot API (locate,
 locate_area, move_to, move_both, open/close_gripper, insert_onto, lower_until_contact, wipe, home, tcp), up to 3 turns

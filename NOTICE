@@ -11,3 +11,9 @@ Third-party components included in this repository:
   Apache-2.0. src/dooms/sim/scenes/assets/robotstudio_so101/ (see the LICENSE and README there).
 * Jev ("System One") typed-decision models are provided by TypeSafe AI through a hosted API; no model weights or
   API code from TypeSafe are included here. Jev AI (jev-ai.pro) provides a compatible endpoint.
+
+Prior work credited:
+
+* The same four-agent, task-axis controller design was published first as GTA-2 (Seker, Aggarwal, Wickramarachchi, Francis, Kroemer,
+  arXiv 2609.09808), building on GTA-1 (arXiv 2505.11680). No code from those works is included.
+* The public benchmark used is CaP-Gym from CaP-X (external/cap-x, not part of this repository's code).

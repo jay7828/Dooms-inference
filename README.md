@@ -6,6 +6,10 @@ task-axis controller skills, and a MuJoCo simulation (or a real SO-101) runs the
 **Live demo: https://dooms-inference.vercel.app** (the simulator runs in your browser; the built-in demo planner
 needs no account).
 
+> **Credit:** the same four-agent, task-axis design was published first as **GTA-2** by Seker, Aggarwal, Wickramarachchi,
+> Francis and Kroemer ([arXiv 2609.09808](https://arxiv.org/abs/2609.09808)), building on GTA-1 ([arXiv 2505.11680](https://arxiv.org/abs/2505.11680)).
+> We credit it as prior work and do not claim the design as new. See [Credit and prior work](#credit-and-prior-work).
+
 ![The Dooms studio mid-run: a Franka Panda lifting a bottle, with the plan and controller recipe beside it](src/dooms/server/static/landing/studio.jpg)
 
 ## How it works
@@ -34,6 +38,13 @@ The four-agent, task-axis design was inspired by a post about robot agents (sour
 **GTA-2** (Seker, Aggarwal, Wickramarachchi, Francis, Kroemer, [arXiv 2609.09808](https://arxiv.org/abs/2609.09808), 9 Sep 2026;
 see also [GTA-1, arXiv 2505.11680](https://arxiv.org/abs/2505.11680)), which appeared before this repository. We learned of
 GTA-2 later and cite it as prior work: the agent architecture is not claimed as new here.
+
+What this repository adds on top of that design, and what the results measure: geometric measurement of the pointed
+keypoints from depth (face centres, openings, handles, spill areas), plan and release checks, camera self-calibration, a
+two-arm pipeline, the pointing-error study, and the runs on the public benchmark below.
+
+The public benchmark is **CaP-Gym** from CaP-X (its robosuite tasks, instructions and success checks are used
+unchanged); the second, code-writing agent follows the code-as-policy style of CaP-X.
 
 ## Results
 
