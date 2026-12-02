@@ -75,3 +75,10 @@ fails.
   (`mask_region` step 2). Tag `bench-robosuite-v10b` was moved to this commit; nothing counted ran on the earlier one.
 * Budget: Experiment 1 runs first; Experiment 2's `--budget` is set at its launch to 100 - total spent - 3 (margin for
   in-flight episodes), at most 55. Each label runs as two runner processes over halves of the episode range (4 workers).
+* Restore fidelity (zero-cost check, before Experiment 2; Experiment 1 already used the same restore): nut assembly and
+  two-arm lift objects have identical geom sizes, positions, friction and masses on every reset (checked over 4 resets),
+  their restored qpos equals the saved one exactly, and their rendered start matches scene.png (nut: 0 differing pixels;
+  pot: 2-8 non-robot pixels > 30, the rest is sub-mm arm settling). Home: single-arm home = the saved start pose
+  (restore_initial), two-arm home is the fixed look posture. two_arm_handover pairing is APPROXIMATE: hammer sizes fitted
+  to scene.png (about 1 mm), mass and friction unknown (range midpoints); the paired replay reproduced saved handover
+  outcomes only 74% of the time with this restore. Handover results are reported as approximately paired.
