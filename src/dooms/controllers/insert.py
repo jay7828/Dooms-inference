@@ -9,7 +9,9 @@ from .pos_align import PosAlign
 
 BIAS_SECONDS = 0.2      # average the wrist force at the start of the stage (held object's weight etc.)
 F_MAX = 10.0            # N: push down no harder than this; above it, back off slightly
-V_DOWN = 0.02           # m/s: insertion speed
+V_DOWN = 0.02           # m/s: insertion speed near the rim (where contact is expected)
+V_FREE = 0.05           # m/s: speed with nothing touching, away from the rim
+RIM_BAND = 0.015        # m: within this height of the target's top, go at V_DOWN
 V_SEARCH = 0.02         # m/s: speed along the search spiral
 SPIRAL_PITCH = 0.004    # m: spiral radius grows this much per turn
 SPIRAL_MAX = 0.025      # m: give up widening beyond this radius
@@ -61,14 +63,19 @@ class Insert(PosAlign):
         p = self._source_now(ctx)
         _, e, _ = self._error(ctx)                       # signed z error (target - now), negative while above
         push = max(0.0, float(df[2]))                    # upward contact force on the gripper
-        vz = float(np.clip(5.0 * e, -V_DOWN, V_DOWN)) if push < F_MAX else 0.005
+        # free space (no contact, clear of the rim band) is crossed faster; the entry itself stays slow
+        v = V_FREE if push < 1.0 and abs(p[2] - self._target_pos[2]) > RIM_BAND else V_DOWN
+        vz = float(np.clip(5.0 * e, -v, v)) if push < F_MAX else 0.005
         self._z_hist.append((ctx.t_stage, p[2]))
         while self._z_hist and ctx.t_stage - self._z_hist[0][0] > STUCK_SECONDS:
             self._z_hist.popleft()
-        stuck = (push > F_MAX / 2 and len(self._z_hist) > 2
-                 and abs(self._z_hist[0][1] - p[2]) < STUCK_MOVE and ctx.t_stage > BIAS_SECONDS + STUCK_SECONDS)
+        no_sink = (len(self._z_hist) > 2 and abs(self._z_hist[0][1] - p[2]) < STUCK_MOVE
+                   and ctx.t_stage > BIAS_SECONDS + STUCK_SECONDS)
+        stuck = no_sink and push > F_MAX / 2
         below_rim = p[2] < self._target_pos[2] - SEATED_BELOW
-        if stuck and below_rim and np.linalg.norm(p[:2] - self._center) < DRIFT_MAX:
+        # below the rim, not sinking although commanded down = something holds it up there, even when the wrist feels
+        # no force (the object can rest on the bottom while the gripper's own compliance takes the load)
+        if (stuck or no_sink) and below_rim and np.linalg.norm(p[:2] - self._center) < DRIFT_MAX:
             # already down the post / in the hole: friction or the bottom. Jiggle in a tiny circle to free it; if it
             # still does not sink after JIGGLE_SECONDS it is resting on the bottom: seated.
             if self._jiggle_t0 is None:
@@ -81,7 +88,7 @@ class Insert(PosAlign):
             vxy = np.clip((goal - p[:2]) / max(ctx.dt, 1e-3), -V_SEARCH, V_SEARCH)
             jp, _ = ctx.robot.jacobian(p)
             return TaskTerm(J=jp, e=np.array([vxy[0], vxy[1], -V_DOWN]), gain=1.0, v_max=V_DOWN)
-        if not stuck:
+        if not (stuck or no_sink):
             self._jiggle_t0 = None
         if stuck:                                        # walk a widening spiral around where the stage started
             r = min(SPIRAL_MAX, SPIRAL_PITCH * self._phase / (2 * np.pi) + 0.001)
@@ -95,7 +102,7 @@ class Insert(PosAlign):
             vxy = np.clip(2.0 * back, -V_SEARCH, V_SEARCH)
             vz = max(vz, 0.01)
         jp, _ = ctx.robot.jacobian(p)
-        return TaskTerm(J=jp, e=np.array([vxy[0], vxy[1], vz]), gain=1.0, v_max=max(V_DOWN, 3 * V_SEARCH))
+        return TaskTerm(J=jp, e=np.array([vxy[0], vxy[1], vz]), gain=1.0, v_max=max(V_FREE, 3 * V_SEARCH))
 
     def finished(self, ctx: Context) -> bool:
         near = np.linalg.norm(self._source_now(ctx)[:2] - self._center) < DRIFT_MAX if self._center is not None else True
