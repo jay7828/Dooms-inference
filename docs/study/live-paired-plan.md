@@ -67,3 +67,11 @@ a margin for in-flight episodes), set at launch. The runner checks a label's bud
 pass its budget by at most the episodes already running. Stop when the cap is reached; report what was done. Stop
 without spending if cost per episode exceeds $0.45 in the smoke tests, if errors are systematic, or if the restore check
 fails.
+
+## Amendment (before any counted episode)
+
+* Smoke tests ($3.99, `--dev`, labels smoke-off / smoke-mask) showed the mask seed could land on a depth-edge pixel
+  (blended colour) and find no region. Fixed generically: the seed and its colour come from pixels with no height step
+  (`mask_region` step 2). Tag `bench-robosuite-v10b` was moved to this commit; nothing counted ran on the earlier one.
+* Budget: Experiment 1 runs first; Experiment 2's `--budget` is set at its launch to 100 - total spent - 3 (margin for
+  in-flight episodes), at most 55. Each label runs as two runner processes over halves of the episode range (4 workers).

@@ -479,10 +479,10 @@ def mask_region(obs: RGBDObservation, u: float, v: float):
     region the pixel lands on, or None. It knows nothing about any object or part; the steps are:
 
       1. height map from depth (table = 0); pixels between MIN_H and MAX_H are "above the table";
-      2. seed = the above-table pixel nearest to (u, v), at most SEED_PX away (none: None); seed colour = median CIELAB
-         colour of the above-table pixels in the 5x5 window around it;
-      3. candidates = above-table pixels whose colour is within MASK_LAB of the seed colour and that have no height step
-         larger than MASK_DZ to any 4-neighbour (depth edges cut regions apart);
+      2. smooth = above-table pixels with no height step larger than MASK_DZ to any 4-neighbour (depth edges, which
+         also carry blended colours, are left out); seed = the smooth pixel nearest to (u, v), at most SEED_PX away
+         (none: None); seed colour = median CIELAB colour of the smooth pixels in the 5x5 window around it;
+      3. candidates = smooth pixels whose colour is within MASK_LAB of the seed colour;
       4. region = the 4-connected component of the candidates containing (or, failing that, nearest to) the seed;
          rejected (None) if it has fewer than MASK_MIN_PX pixels, touches the image border or spans more than MASK_MAX;
       5. top surface = region pixels within TOP_TOL of the region's 95th-percentile height z_top;
@@ -493,8 +493,15 @@ def mask_region(obs: RGBDObservation, u: float, v: float):
         return None
     h, w = obs.depth.shape
     z = _height(obs)
-    occ = (z > MIN_H) & (z < MAX_H)
-    ys, xs = np.nonzero(occ)
+    step = np.zeros((h, w), bool)
+    dx = np.abs(np.diff(z, axis=1)) > MASK_DZ
+    dy = np.abs(np.diff(z, axis=0)) > MASK_DZ
+    step[:, 1:] |= dx
+    step[:, :-1] |= dx
+    step[1:] |= dy
+    step[:-1] |= dy
+    smooth = (z > MIN_H) & (z < MAX_H) & ~step
+    ys, xs = np.nonzero(smooth)
     if len(ys) == 0:
         return None
     d2 = (xs - u) ** 2 + (ys - v) ** 2
@@ -504,15 +511,8 @@ def mask_region(obs: RGBDObservation, u: float, v: float):
     sy, sx = int(ys[k]), int(xs[k])
     lab = cv2.cvtColor(np.ascontiguousarray(obs.rgb[..., :3]), cv2.COLOR_RGB2LAB).astype(np.float32)
     win = (slice(max(0, sy - 2), sy + 3), slice(max(0, sx - 2), sx + 3))
-    seed_col = np.median(lab[win][occ[win]], axis=0)
-    step = np.zeros((h, w), bool)
-    dx = np.abs(np.diff(z, axis=1)) > MASK_DZ
-    dy = np.abs(np.diff(z, axis=0)) > MASK_DZ
-    step[:, 1:] |= dx
-    step[:, :-1] |= dx
-    step[1:] |= dy
-    step[:-1] |= dy
-    cand = occ & ~step & (np.linalg.norm(lab - seed_col, axis=2) < MASK_LAB)
+    seed_col = np.median(lab[win][smooth[win]], axis=0)
+    cand = smooth & (np.linalg.norm(lab - seed_col, axis=2) < MASK_LAB)
     n, cc = cv2.connectedComponents(cand.astype(np.uint8), connectivity=4)
     if n < 2:
         return None
