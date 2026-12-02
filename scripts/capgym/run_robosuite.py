@@ -8,6 +8,11 @@ Every episode is a fresh random CaP-X scene (robosuite ignores the seed); its in
 Results append to runs/capgym_robosuite/<label>/<task>.jsonl (resumable: finished episode indices are skipped).
 
 --dev marks development runs. Without it (a counted run) the git tree must be clean, and the commit is recorded.
+
+--init-from <label dir> starts each episode from that label's saved start (<dir>/<task>/epNNN/initial_qpos.npy, plus the
+object sizes fitted to its scene.png where robosuite draws them at random: --init-sizes, scripts/capgym/fit_sizes.py),
+so a live run is paired episode by episode with the saved one. --geometry-mode mask is the generic-segmentation baseline
+(VisionGrounder.mask, geometry.mask_region). Neither changes anything when not given.
 """
 from __future__ import annotations
 
@@ -27,6 +32,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+SIZED_TASKS = ("cube_lifting", "two_arm_handover")     # robosuite draws these objects' sizes at random (fit_sizes.py)
 ALL_TASKS = ["cube_lifting", "cube_stack", "cube_restack", "nut_assembly", "spill_wipe", "two_arm_lift", "two_arm_handover"]
 
 
@@ -48,6 +54,15 @@ def run_task(args) -> None:
     from dooms.llm.bedrock_client import InfrastructureDown
     from dooms.llm.factory import make_llm
     from dooms.sim.capx_robosuite import make_env, make_pipeline, make_task
+    sizes = {}
+    if a.init_from:
+        sys.path.insert(0, str(Path(__file__).parent))
+        from fit_sizes import restore_initial
+        if name in SIZED_TASKS:
+            f = Path(a.init_sizes or "") / f"{name}.json"
+            if not a.init_sizes or not f.exists():
+                raise SystemExit(f"{name}: robosuite draws its object sizes at random; --init-from needs --init-sizes ({f})")
+            sizes = {int(k): v["sizes"] for k, v in json.loads(f.read_text()).items()}
 
     spec = yaml.safe_load((ROOT / "configs" / "capgym" / "robosuite.yaml").read_text())["tasks"][name]
     out = ROOT / "runs" / "capgym_robosuite" / a.label
@@ -55,7 +70,9 @@ def run_task(args) -> None:
     cfg = deep_update(load_config(), {"sim": {"control_hz": spec["control_freq"]},
                                       "pipeline": {"wrist_refine": False, "skill_library_dir": None,
                                                    "record_video": not a.no_video,
-                                                   "geometric_grounding": not a.no_geometry}})
+                                                   "geometric_grounding": not a.no_geometry and not a.geometry_mode}})
+    if a.geometry_mode:                       # a baseline in place of the measurement (which is off)
+        cfg["pipeline"]["geometric_grounding_mode"] = a.geometry_mode
     env = make_env(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"], perturb=a.perturb)
     if a.self_calibrate:
         cal = env.self_calibrate()
@@ -71,7 +88,14 @@ def run_task(args) -> None:
         run_dir = out / name / f"ep{ep:03d}"
         rec: dict = {"task": name, "episode": ep}
         try:
-            env.reset(ep)
+            if a.init_from:                   # the saved episode's start, not a fresh random scene
+                src = Path(a.init_from) / name / f"ep{ep:03d}"
+                if name in SIZED_TASKS and ep not in sizes:
+                    raise RuntimeError(f"no fitted sizes for {name} ep{ep:03d}")
+                restore_initial(env, name, ep, src, sizes.get(ep))
+                rec["init_episode_dir"] = str(src)
+            else:
+                env.reset(ep)
             np.save(_mk(run_dir) / "initial_qpos.npy", env.initial_qpos)      # audit: the scene this episode got
             cfg["bedrock"].setdefault("retry", {"max_attempts": 3, "base_delay_s": 1.5})["network_patience_s"] = 3600
             llm = make_llm("bedrock", cfg, task, env, a.model)
@@ -145,6 +169,13 @@ def main() -> int:
     ap.add_argument("--perturb", default="none", choices=["none", "camera", "lighting", "table", "all", "camera_stale", "all_stale"],
                     help="environment change for robustness runs (visual only; never part of the public benchmark)")
     ap.add_argument("--no-geometry", action="store_true", help="ablation: use the model's points as they are")
+    ap.add_argument("--agent", default="dooms", choices=["dooms"], help="the only agent this runner runs (accepted for clarity)")
+    ap.add_argument("--geometry-mode", default=None, choices=["mask"],
+                    help="baseline: measurement off, the pointed object's generic depth/colour region gives position and axis")
+    ap.add_argument("--init-from", default=None,
+                    help="label dir whose saved episode starts (<task>/epNNN/initial_qpos.npy) the episodes start from")
+    ap.add_argument("--init-sizes", default=None,
+                    help="dir of <task>.json fitted object sizes for --init-from (needed for cube_lifting, two_arm_handover)")
     ap.add_argument("--no-video", action="store_true")
     ap.add_argument("--budget", type=float, default=None,
                     help="stop starting episodes once this label's model cost reaches this many USD")
@@ -159,6 +190,14 @@ def main() -> int:
             "capx_commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=capx, capture_output=True, text=True).stdout.strip(),
             "model": a.model or yaml.safe_load((ROOT / "configs" / "bedrock.yaml").read_text())["default_model"],
             "label": a.label, "perturb": a.perturb, "self_calibrate": a.self_calibrate, "geometry": not a.no_geometry}
+    if a.no_geometry and a.geometry_mode:
+        ap.error("--geometry-mode replaces the measurement; do not combine it with --no-geometry")
+    if a.geometry_mode:
+        meta |= {"geometry": False, "geometry_mode": a.geometry_mode}
+    if a.init_from:
+        a.init_from = str(Path(a.init_from).resolve())
+        a.init_sizes = a.init_sizes and str(Path(a.init_sizes).resolve())
+        meta |= {"init_from": a.init_from, "init_sizes": a.init_sizes}
     out = _mk(ROOT / "runs" / "capgym_robosuite" / a.label)
     work = []
     for name in a.tasks:
