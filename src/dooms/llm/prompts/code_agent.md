@@ -15,6 +15,7 @@ Perception (each call asks a vision model to point at the thing and measures it 
 - `look()`: take a fresh picture before locating again (after objects moved). Points are measured in the latest picture.
 
 Motion (the gripper always points straight down unless the task says otherwise):
+- A target an arm cannot reach raises an error at once and nothing moves.
 - `move_to(pos, yaw=None, arm=0)`: put the fingertip centre at `pos` (x, y, z). `yaw` (degrees) = the horizontal
   direction along which the fingers close (use a Point's `grasp_yaw`); None keeps the current wrist turn.
   Motion is a straight line: go up first, then across, then down, or you may hit things.
@@ -22,6 +23,11 @@ Motion (the gripper always points straight down unless the task says otherwise):
   and arm 1 to pos1 (needed when both hands hold one object).
 - `open_gripper(arm=0)`, `close_gripper(arm=0) -> float`: returns the finger opening in metres after closing
   (close to 0 means nothing was grasped).
+- `insert_onto(held_point, post, arm=0)`: put a held object's opening onto a post (a nut onto a peg, a ring onto a
+  rod). `held_point`: a Point of the object located BEFORE you grasped it (e.g. the centre of the nut's hole; the hand
+  holds the object elsewhere, e.g. by a handle); `post`: a Point at the centre of the post's top. It carries the opening
+  above the post, turns it square to the post, and lowers it with a guarded sideways search until it rests. Then open
+  the gripper.
 - `lower_until_contact(arm=0, force=3.0)`: move straight down until something pushes back.
 - `wipe(area, force=40.0)`: press the sponge on the table and sweep over the whole area (wiping tool only).
 - `home(arm=0)`: go back to the start pose (both arms on a two-arm robot) with the gripper open.

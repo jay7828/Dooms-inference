@@ -41,6 +41,8 @@ from .pipeline import EpisodeResult
 
 MAX_TURNS = 3
 UP = np.array([0.0, 0.0, 1.0])
+REACH = (0.25, 0.92)       # m: horizontal distance from an arm's base its gripper can reach pointing down (Franka)
+HOVER_ABOVE_POST = 0.06    # m: insert_onto carries the held point this far above the post before lowering it
 SAFE_BUILTINS = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k) for k in (
     "abs", "all", "any", "bool", "dict", "enumerate", "float", "int", "isinstance", "len", "list", "max", "min", "print",
     "range", "reversed", "round", "set", "sorted", "str", "sum", "tuple", "zip", "Exception", "RuntimeError",
@@ -112,6 +114,7 @@ class CodeAgentPipeline:
             self.runtime = Runtime(env, cfg, env.q_home)
         self._obs = None
         self._n_look = 0
+        self._grasp: dict[int, tuple[np.ndarray, np.ndarray]] = {}      # arm -> tcp pose when it closed on something
         self.log: list[dict] = []
 
     # ------------------------------------------------------------------ the robot API given to the program
@@ -134,6 +137,25 @@ class CodeAgentPipeline:
             raise RobotApiError(f"{name} did not finish: {res.reason}")
         return res
 
+    def _base(self, arm: int) -> np.ndarray:
+        return np.asarray(self.env.base1, float)[:2] if (self.two and arm == 1) else np.zeros(2)
+
+    def _check_reach(self, p: np.ndarray, arm: int) -> None:
+        r = float(np.linalg.norm(p[:2] - self._base(arm)))
+        if not REACH[0] <= r <= REACH[1]:
+            who = f"arm {arm}" if self.two else "the arm"
+            raise RobotApiError(f"{np.round(p, 3).tolist()} is {r:.2f} m (horizontally) from {who}'s base; {who} reaches "
+                                f"{REACH[0]:.2f}-{REACH[1]:.2f} m. Nothing moved." + (" Use the other arm, or bring the object "
+                                "closer with the arm that can reach it." if self.two else ""))
+
+    def _held_now(self, point: Point, arm: int) -> np.ndarray:
+        """Where a point of the grasped object (located before the grasp) is now: it moves rigidly with the hand."""
+        if arm not in self._grasp:
+            raise RobotApiError(f"{point.name}: the gripper is not holding anything (close_gripper first)")
+        t0, R0 = self._grasp[arm]
+        s = self._state(arm)
+        return s.tcp_pos + s.tcp_rot @ (R0.T @ (np.asarray(point.pos, float) - t0))
+
     def look(self) -> None:
         self._obs = self.env.render("scene")
         self._n_look += 1
@@ -143,7 +165,16 @@ class CodeAgentPipeline:
             self.look()
         self.grounder.grasp_names = {name} if grasp else set()
         self.grounder.wipe_names = {name} if area else set()
-        kp = self.grounder.ground([KeypointRequest(name=name, description=description)], self._obs)[name]
+        from .agents.vision_grounder import GroundingError
+        req = KeypointRequest(name=name, description=description)
+        try:
+            kp = self.grounder.ground([req], self._obs)[name]
+        except GroundingError:            # one more look, as Dooms does (a point on a thin part can miss the depth)
+            self.grounder.temp_boost = 0.4
+            try:
+                kp = self.grounder.ground([req], self._obs)[name]
+            finally:
+                self.grounder.temp_boost = 0.0
         if self.run_dir is not None and self.grounder.last_pixels:
             imageio.imwrite(self.run_dir / f"locate_{len(self.log):02d}_{name[:40]}.png",
                             draw_points(self._obs.rgb, self.grounder.last_pixels))
@@ -168,6 +199,7 @@ class CodeAgentPipeline:
     def move_to(self, pos, yaw=None, arm=0) -> None:
         arm = self._arm(arm)
         p = np.asarray(getattr(pos, "pos", pos), float).reshape(3)
+        self._check_reach(p, arm)
         axis = None
         if yaw is not None:
             a = math.radians(float(yaw))
@@ -185,6 +217,7 @@ class CodeAgentPipeline:
         kps, ctls = {}, []
         for arm, pos, yaw in ((0, pos0, yaw0), (1, pos1, yaw1)):
             p = np.asarray(getattr(pos, "pos", pos), float).reshape(3)
+            self._check_reach(p, arm)
             axis = None if yaw is None else np.array([math.cos(math.radians(float(yaw))), math.sin(math.radians(float(yaw))), 0.0])
             kps[f"goal{arm}"] = Keypoint(f"goal{arm}", p, UP, axis, 180.0)
             mine = [PosAlign("eef_tcp", f"goal{arm}", ax, 0.0, 1, 0) for ax in "xyz"] + [AxisAlign("eef_z", "world_z", np.pi, 2, 0)]
@@ -200,12 +233,56 @@ class CodeAgentPipeline:
 
     def open_gripper(self, arm=0) -> None:
         arm = self._arm(arm)
+        self._grasp.pop(arm, None)
         self._run("open_gripper", [Gripper("open")], {}, arm)
 
     def close_gripper(self, arm=0) -> float:
         arm = self._arm(arm)
         res = self._run("close_gripper", [Gripper("close")], {}, arm)
-        return float(res.widths[arm] if self.two and res.widths else res.gripper_width)
+        w = float(res.widths[arm] if self.two and res.widths else res.gripper_width)
+        if w > 0.002:
+            s = self._state(arm)
+            self._grasp[arm] = (s.tcp_pos.copy(), s.tcp_rot.copy())
+        return w
+
+    def insert_onto(self, held_point, post, arm=0) -> None:
+        """Put a held object's opening onto a post: carry `held_point` (located BEFORE the grasp, e.g. the centre of a
+        nut's hole) above `post` (e.g. the centre of the top of a peg), square it to the post, and lower it with a
+        guarded spiral search until it rests. The gripper stays closed."""
+        from .controllers.insert import Insert
+        arm = self._arm(arm)
+        if not isinstance(held_point, Point) or not isinstance(post, Point):
+            raise RobotApiError("insert_onto(held_point, post) needs two Points from locate()")
+        hole = self._held_now(held_point, arm)
+        tcp = self._state(arm).tcp_pos
+        d = tcp[:2] - hole[:2]                                   # hole -> hand, horizontal
+        kps = lambda: {"held_hole": Keypoint("held_hole", self._held_now(held_point, arm), UP),
+                       "held_hand": Keypoint("held_hand", self._state(arm).tcp_pos.copy(), UP),
+                       "post": post.kp}
+        ctls = [PosAlign("held_hole", "post", "x", 0.0, 1, 0), PosAlign("held_hole", "post", "y", 0.0, 1, 0),
+                PosAlign("held_hole", "post", "z", HOVER_ABOVE_POST, 1, 0), AxisAlign("eef_z", "world_z", np.pi, 2, 0)]
+        ax = post.kp.axis
+        st = self._state(arm)
+        if ax is not None and np.linalg.norm(ax[:2]) > 1e-6 and np.linalg.norm(d) > 0.01:
+            # square: turn the hand so hole->hand lies along the post's edge direction. The goal direction for the
+            # fingers is given with 90 degree symmetry, so the runtime picks, of the 4 square orientations, the one that
+            # leaves the hand nearest the arm's base (reach)
+            turn = math.atan2(ax[1], ax[0]) - math.atan2(d[1], d[0])
+            ey = st.tcp_rot[:, 1]
+            psi = math.atan2(ey[1], ey[0]) + turn
+            kp0 = kps
+            goal = Keypoint("finger_goal", post.pos.copy(), UP, np.array([math.cos(psi), math.sin(psi), 0.0]), 90.0)
+            kps = lambda: {**kp0(), "finger_goal": goal}
+            ctls.append(YawAlign("eef_y", "finger_goal_axis", 0.0, 2, 0))
+        for c in ctls:
+            c.arm = arm
+        res = self.runtime.run_subtask(SubtaskScript(len(self.log) + 1, "insert_onto: carry over the post",
+                                                     [ctls, [Insert("held_hole", "post", -0.2, 1, 0),
+                                                             AxisAlign("eef_z", "world_z", np.pi, 2, 0)]], {}), kps)
+        self.log.append({"call": f"insert_onto({held_point.name}, {post.name})", "arm": arm, "ok": res.success, "reason": res.reason,
+                         "tcp": np.round(self._state(arm).tcp_pos, 4).tolist()})
+        if not res.success:
+            raise RobotApiError(f"insert_onto did not finish: {res.reason}")
 
     def lower_until_contact(self, arm=0, force=3.0) -> None:
         arm = self._arm(arm)
@@ -231,7 +308,7 @@ class CodeAgentPipeline:
         b = dict(SAFE_BUILTINS, print=_print)
         return {"__builtins__": b, "np": np, "math": math, "locate": self.locate, "locate_area": self.locate_area,
                 "look": self.look, "move_to": self.move_to, "move_both": self.move_both, "open_gripper": self.open_gripper,
-                "close_gripper": self.close_gripper, "lower_until_contact": self.lower_until_contact, "wipe": self.wipe,
+                "close_gripper": self.close_gripper, "insert_onto": self.insert_onto, "lower_until_contact": self.lower_until_contact, "wipe": self.wipe,
                 "home": self.home, "tcp": self.tcp}
 
     # ------------------------------------------------------------------ the episode
@@ -271,7 +348,10 @@ class CodeAgentPipeline:
                 imageio.imwrite(self.run_dir / "scene.png", self.env.render("scene").rgb)
             scene = self.env.task.scene_context if getattr(self.env, "task", None) else self.task.scene_context
             first = self._picture()
-            content = [f"Task: {self.task.instruction}\n\nScene facts: {scene}\n\nWrite the program.", first]
+            reach = (f"Each arm's gripper reaches points {REACH[0]:.2f}-{REACH[1]:.2f} m (horizontally) from its own base"
+                     + (f"; the two hands' areas meet around x = {self.env.base1[0] / 2:.2f}, so each hand works on its own "
+                        "side of that and the hands must not run into each other." if self.two else "."))
+            content = [f"Task: {self.task.instruction}\n\nScene facts: {scene} {reach}\n\nWrite the program.", first]
             for turn in range(MAX_TURNS):
                 def check(t: CodeTurn):
                     if t.finished and turn > 0:

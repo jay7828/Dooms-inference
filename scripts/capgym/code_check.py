@@ -65,27 +65,12 @@ green = locate("green_cube_top", "''' + GREEN + '''")
 hole = locate("nut_hole_center", "the centre of the brown nut's hole")
 peg = locate("peg_top", "the centre of the top face of the brown square peg")
 h = locate("nut_handle", "the middle of the brown nut's handle", grasp=True)
-d = hole.pos - h.pos
-yaw = math.degrees(math.atan2(d[1], d[0])) + 90
 open_gripper()
-move_to(h.pos + [0, 0, 0.10], yaw=yaw)
-move_to(h.pos + [0, 0, -0.008], yaw=yaw)
+move_to(h.pos + [0, 0, 0.10], yaw=h.grasp_yaw)
+move_to(h.pos + [0, 0, -0.008], yaw=h.grasp_yaw)
 print("opening", close_gripper())
-move_to(h.pos + [0, 0, 0.20], yaw=yaw)
-# square the nut to the peg (the handle sticks out along one side of the square), and of the 4 ways it fits,
-# take the one that leaves the handle nearest the robot
-nut_dir = math.degrees(math.atan2(d[1], d[0]))
-peg_dir = (peg.grasp_yaw or 0.0) - 90
-best = None
-for k in range(4):
-    rot = math.radians(peg_dir - nut_dir + 90 * k)
-    r = np.array([d[0] * math.cos(rot) - d[1] * math.sin(rot), d[0] * math.sin(rot) + d[1] * math.cos(rot), 0])
-    goal = peg.pos - r
-    if best is None or np.linalg.norm(goal[:2]) < np.linalg.norm(best[0][:2]):
-        best = (goal, yaw + math.degrees(rot))
-goal, yaw2 = best
-move_to(goal + [0, 0, 0.06], yaw=yaw2)
-lower_until_contact()
+move_to(tcp() + [0, 0, 0.15])
+insert_onto(hole, peg)
 open_gripper()
 move_to(tcp() + [0, 0, 0.10])
 ''',
@@ -100,12 +85,11 @@ move_to(tcp() + [0, 0, 0.08])
 h0 = locate("handle0_bar", "middle of the far bar of the green handle", grasp=True)
 h1 = locate("handle1_bar", "middle of the far bar of the blue handle", grasp=True)
 print(h0, h1)
-d = h1.pos - h0.pos
-yaw = math.degrees(math.atan2(d[1], d[0]))
-move_both(h0.pos + [0, 0, 0.12], h1.pos + [0, 0, 0.12], yaw, yaw)
-move_both(h0.pos + [0, 0, -0.018], h1.pos + [0, 0, -0.018], yaw, yaw)
+y0, y1 = h0.grasp_yaw, h1.grasp_yaw
+move_both(h0.pos + [0, 0, 0.12], h1.pos + [0, 0, 0.12], y0, y1)
+move_both(h0.pos + [0, 0, -0.018], h1.pos + [0, 0, -0.018], y0, y1)
 print(close_gripper(0), close_gripper(1))
-move_both(h0.pos + [0, 0, 0.20], h1.pos + [0, 0, 0.20], yaw, yaw)
+move_both(h0.pos + [0, 0, 0.20], h1.pos + [0, 0, 0.20], y0, y1)
 ''',
     "two_arm_handover": '''
 g = locate("hammer_grip", "the middle of the hammer's handle", grasp=True)
