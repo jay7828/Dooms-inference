@@ -41,3 +41,8 @@ ON handover ep38-39, OFF lift ep38-39, OFF handover ep34-39. Model cost ON $21.9
 Primary (CMH over the 6 pooled tasks): ON 128/238 vs OFF 94/232, p = 4e-6, MH odds ratio 4.1. Geometry helps this agent too,
 mainly on two_arm_lift (and nut, not significant after Holm). The code agent is far weaker than Dooms (no scene check, wrong
 "finished" calls, a single wipe pass, step budget on nut, `import` blocked by its sandbox, handover never solved).
+
+### Update: complete (560/560)
+The 10 unrecorded episodes were run afterwards from the same frozen tag (user approved, cost $1.48): all 10 failed.
+Final: two_arm_lift OFF 1/40 (Fisher p = 4.5e-8), two_arm_handover ON 0/40, OFF 0/40. Pooled over the 6 tasks ON 128/240 vs
+OFF 94/240, CMH p = 2.6e-6, MH odds ratio 4.2. Total model cost $49.79 of $55.
