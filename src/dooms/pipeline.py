@@ -46,6 +46,19 @@ FELL = 0.02                   # m: a placed object this much lower than where it
 HELD_SOURCE_RADIUS = 0.15      # m: keypoints a stage moves as held are attached at grasp if this close to the fingers
 
 
+def _descends_to_close(recipe, c, same_stage: bool = True) -> bool:
+    """`c` (an eef_tcp z PosAlign) is the last move onto its target before this arm's gripper closes: only that move takes
+    the grasp depth. A hover in an earlier stage of the same subtask keeps its height."""
+    arm = getattr(c, "arm", 0)
+    closes = [x.stage for x in recipe.controllers if x.type == "Gripper" and x.action == "close" and getattr(x, "arm", 0) == arm]
+    later = [s for s in closes if s > c.stage or (same_stage and s == c.stage)]
+    if not later:
+        return False
+    moves = [x.stage for x in recipe.controllers if x.type == "PosAlign" and x.source == "eef_tcp" and x.axis == "z"
+             and x.target == c.target and getattr(x, "arm", 0) == arm and x.stage <= min(later)]
+    return c.stage == max(moves)
+
+
 class Infeasible(Exception):
     """The Task Decomposer judged the command impossible for this robot in this scene."""
 
@@ -259,7 +272,7 @@ class Pipeline:
         for c in list(recipe.controllers):
             if c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z" and c.target in g.grasp_measured:
                 yaw(c.target, 90.0, c.stage, override=True)
-                if any(x.type == "Gripper" and x.action == "close" for x in recipe.controllers):
+                if _descends_to_close(recipe, c):
                     z = float(self.store.kps[c.target].pos[2]) if c.target in self.store.kps else 0.02
                     lowest = min(GRASP_TCP_MIN - z, -0.002)
                     values[c.param] = float(np.clip(values[c.param], lowest, max(lowest, -0.006)))
@@ -631,6 +644,11 @@ class Pipeline:
                     return describe(res, k, nearby)
         return None
 
+    def _reset_grasp_state(self) -> None:
+        """Per-grasp memory: a new run of a plan (a reground or a replan) starts with nothing held, so the held object is
+        looked at again after the next grasp and no old release is checked."""
+        self._released, self._reobserved = {}, False
+
     def _execute_plan(self, dec, recipes, params, tag: str, check_obstacles: bool = False, start: int = 0) -> str | None:
         """Run the subtasks from index `start` on; return a failure description or None. Keypoints are grounded per
         scene stage (see `_stages`): those of the first stage now, later ones when their stage begins."""
@@ -643,6 +661,7 @@ class Pipeline:
         self.monitor.reset()
         self.monitor.expect_grasp = not dec.clears_obstacle
         self.store.clear()
+        self._reset_grasp_state()
         try:
             self._ground_plan(recipes, tag, self._stage_keypoints(recipes, start))
         except (GroundingError, AgentError) as e:

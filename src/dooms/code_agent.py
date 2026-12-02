@@ -10,9 +10,12 @@ grasp spot, handle, spill extent); OFF uses the pointed pixel as it is. That swi
 """
 from __future__ import annotations
 
+import ast
 import io
 import json
 import math
+import signal
+import threading
 import time
 import traceback
 from contextlib import redirect_stdout
@@ -46,7 +49,42 @@ HOVER_ABOVE_POST = 0.06    # m: insert_onto carries the held point this far abov
 SAFE_BUILTINS = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k) for k in (
     "abs", "all", "any", "bool", "dict", "enumerate", "float", "int", "isinstance", "len", "list", "max", "min", "print",
     "range", "reversed", "round", "set", "sorted", "str", "sum", "tuple", "zip", "Exception", "RuntimeError",
-    "ValueError")}
+    "ValueError", "KeyError", "IndexError", "ZeroDivisionError")}
+ALLOWED_IMPORTS = {"numpy", "math"}
+PROGRAM_TIMEOUT_S = 900.0  # wall clock for one program (locate() calls a model, so this is generous): stops endless loops
+
+
+class ProgramRejected(ValueError):
+    """The program uses something outside the sandbox (private attributes, other modules)."""
+
+
+class ProgramTimeout(BaseException):
+    """One program ran too long. A BaseException so `except Exception` in the program does not swallow it."""
+
+
+def check_program(code: str) -> None:
+    """Static check of the model's program. Names and attributes starting with '_' are refused (they are the way out
+    of a restricted namespace: obj.__class__, f.__globals__, np.__builtins__ ...); imports only of numpy and math; no bare
+    `except:`. This makes leaving the sandbox hard, not impossible: the programs come from our own model, not from users."""
+    tree = ast.parse(code, "<program>")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            raise ProgramRejected(f"line {node.lineno}: attribute '{node.attr}' is not allowed")
+        if isinstance(node, ast.Name) and node.id.startswith("__"):
+            raise ProgramRejected(f"line {node.lineno}: name '{node.id}' is not allowed")
+        if isinstance(node, ast.ExceptHandler) and node.type is None:     # would also catch the stop of a program
+            raise ProgramRejected(f"line {node.lineno}: a bare 'except:' is not allowed; use 'except Exception:'")
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            bad = [m for m in mods if m.split(".")[0] not in ALLOWED_IMPORTS]
+            if bad or (isinstance(node, ast.ImportFrom) and node.level):
+                raise ProgramRejected(f"line {node.lineno}: only numpy and math can be imported")
+
+
+def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level or name.split(".")[0] not in ALLOWED_IMPORTS:
+        raise ImportError(f"only numpy and math can be imported, not {name}")
+    return __import__(name, globals, locals, fromlist, level)
 
 
 class CodeTurn(BaseModel):
@@ -115,6 +153,9 @@ class CodeAgentPipeline:
         self._obs = None
         self._n_look = 0
         self._grasp: dict[int, tuple[np.ndarray, np.ndarray]] = {}      # arm -> tcp pose when it closed on something
+        self._fatal: BaseException | None = None    # an episode-ending exception; the program may not swallow it
+        self._out = io.StringIO()
+        self._ns: dict | None = None                # the programs' namespace: variables persist between turns
         self.log: list[dict] = []
 
     # ------------------------------------------------------------------ the robot API given to the program
@@ -295,42 +336,81 @@ class CodeAgentPipeline:
                   {area.name: area.kp}, 0)
 
     def home(self, arm=0) -> None:
-        self.runtime.go_home()
+        self.runtime.go_home()                      # every arm, gripper open: nothing is held any more
+        self._grasp.clear()
         self.log.append({"call": "home"})
 
     def tcp(self, arm=0) -> np.ndarray:
         return self._state(self._arm(arm)).tcp_pos.copy()
 
-    def _namespace(self, out) -> dict:
+    def _api(self, fn):
+        """Wrap an API function for the program. An exception that ends the episode (step budget, episode over,
+        infrastructure down) is remembered: if the program catches it, it is raised again after the program."""
+        from .llm.bedrock_client import InfrastructureDown
+        from .sim.capx_robosuite import EpisodeOver, StepBudgetExhausted
+
+        def call(*a, **k):
+            if self._fatal is not None:
+                raise self._fatal
+            try:
+                return fn(*a, **k)
+            except (StepBudgetExhausted, EpisodeOver, InfrastructureDown) as e:
+                self._fatal = e
+                raise
+        call.__name__ = call.__qualname__ = fn.__name__
+        call.__doc__ = fn.__doc__
+        return call
+
+    def _namespace(self) -> dict:
         def _print(*a, **k):
             k.pop("file", None)
-            print(*a, **k, file=out)
-        b = dict(SAFE_BUILTINS, print=_print)
-        return {"__builtins__": b, "np": np, "math": math, "locate": self.locate, "locate_area": self.locate_area,
-                "look": self.look, "move_to": self.move_to, "move_both": self.move_both, "open_gripper": self.open_gripper,
-                "close_gripper": self.close_gripper, "insert_onto": self.insert_onto, "lower_until_contact": self.lower_until_contact, "wipe": self.wipe,
-                "home": self.home, "tcp": self.tcp}
+            print(*a, **k, file=self._out)
+        b = dict(SAFE_BUILTINS, print=_print, __import__=_safe_import, __build_class__=__build_class__)
+        api = {n: self._api(getattr(self, n)) for n in ("locate", "locate_area", "look", "move_to", "move_both",
+                                                       "open_gripper", "close_gripper", "insert_onto",
+                                                       "lower_until_contact", "wipe", "home", "tcp")}
+        return {"__builtins__": b, "__name__": "program", "np": np, "math": math, **api}
 
     # ------------------------------------------------------------------ the episode
     def _picture(self) -> Image:
         obs = self.env.render("scene")
         return Image(encode_png(draw_world_axes(obs.rgb, obs.camera)))
 
-    def _execute(self, code: str) -> tuple[str, str | None]:
-        from .llm.bedrock_client import InfrastructureDown
-        from .sim.capx_robosuite import StepBudgetExhausted
-        out = io.StringIO()
+    def _execute(self, code: str, timeout_s: float = PROGRAM_TIMEOUT_S) -> tuple[str, str | None]:
+        """Run one program in the episode's namespace. Returns (what it printed, its error or None). Exceptions that
+        end the episode are raised, even if the program caught them."""
+        self._out = io.StringIO()
         self._obs = None                                   # every program starts from a fresh picture
+        if self._ns is None:
+            self._ns = self._namespace()
+        timer = bool(timeout_s) and threading.current_thread() is threading.main_thread()   # signals: main thread only
+        live = [True]
+        if timer:
+            def _alarm(*_):
+                if live[0]:
+                    raise ProgramTimeout(f"the program ran longer than {timeout_s:.0f} s and was stopped")
+            old = signal.signal(signal.SIGALRM, _alarm)
+            signal.setitimer(signal.ITIMER_REAL, timeout_s, 1.0)   # keeps firing every second until the program ends
+        err = None
         try:
-            exec(compile(code, "<program>", "exec"), self._namespace(out))   # noqa: S102  (the agent's program, sandboxed builtins)
-            err = None
-        except (StepBudgetExhausted, InfrastructureDown):
-            raise
+            try:
+                check_program(code)
+                exec(compile(code, "<program>", "exec"), self._ns)   # noqa: S102  (the agent's program, sandboxed)
+            finally:
+                live[0] = False
+        except ProgramTimeout as e:
+            err = f"ProgramTimeout: {e}"
         except Exception as e:  # noqa: BLE001  the program's own failure goes back to the model
             tb = traceback.extract_tb(e.__traceback__)
             line = next((f.lineno for f in reversed(tb) if f.filename == "<program>"), None)
             err = f"{type(e).__name__}: {e}" + (f" (program line {line})" if line else "")
-        return out.getvalue()[-3000:], err
+        finally:
+            if timer:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, old)
+        if self._fatal is not None:
+            raise self._fatal
+        return self._out.getvalue()[-3000:], err
 
     def run(self, seed: int, reset: bool = True) -> EpisodeResult:
         t0 = time.time()
@@ -338,6 +418,7 @@ class CodeAgentPipeline:
         self.llm.usage = Usage()
         pc = self.cfg["pipeline"]
         turns = []
+        self._fatal, self._ns, self._grasp = None, None, {}
         try:
             if reset:
                 self.env.reset(seed)
@@ -358,11 +439,13 @@ class CodeAgentPipeline:
                         return
                     if not t.code.strip():
                         raise ValueError("no program given")
-                    compile(t.code, "<program>", "exec")
+                    check_program(t.code)
                 t = self.agent.call(content, validate=check, attempts=3, label=f"turn{turn}")
                 if t.finished and turn > 0:
                     turns.append({"turn": turn, "finished": True, "reasoning": t.reasoning})
+                    res.error = ""                         # the model judged the task done after the last program
                     break
+                res.replans += turn > 0                     # every program after the first is a replan
                 printed, err = self._execute(t.code)
                 turns.append({"turn": turn, "reasoning": t.reasoning, "code": t.code, "printed": printed, "error": err})
                 res.subtasks_total += 1
@@ -379,12 +462,9 @@ class CodeAgentPipeline:
                     f"{np.round(state.tcp_pos, 3).tolist()}.\nThe new picture of the scene follows. If it shows the task "
                     "done, answer finished=true. Otherwise write a new program that continues from the current state.",
                     self._picture()]
-                res.replans += turn > 0
             res.sim_s = self.env.state().t - t_start
-        except Exception as e:  # noqa: BLE001  (step budget, infrastructure: re-raised by the runner's own handler)
-            from .llm.bedrock_client import InfrastructureDown
-            if isinstance(e, InfrastructureDown):
-                raise
+        except Exception as e:  # noqa: BLE001  (step budget, episode over: the episode ends and is judged as it stands;
+            # InfrastructureDown is a BaseException and goes to the runner)
             res.error = f"{type(e).__name__}: {e}"
             if self.run_dir is not None:
                 (self.run_dir / "traceback.txt").write_text(traceback.format_exc())

@@ -26,6 +26,7 @@ class TwoArmStore(KeypointStore):
     def clear(self) -> None:
         super().clear()
         self._hold.clear()
+        self._axes.clear()
         self.kps.update(self.fixed)
 
     def holders(self, name: str) -> list[int]:
@@ -69,7 +70,10 @@ class TwoArmStore(KeypointStore):
         for n in [k for k, h in self._hold.items() if arm in h]:
             now = self._now(n)
             del self._hold[n][arm]
-            if not self._hold[n]:
+            self._axes.pop((n, arm), None)
+            if self._hold[n]:                                 # still in the other hand: its offset is the one that counts
+                self.held[n] = next(iter(self._hold[n].values()))
+            else:
                 del self._hold[n]
                 self.held.pop(n, None)
                 self.kps[n] = now

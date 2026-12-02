@@ -27,6 +27,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+META_KEYS = ("dev", "dooms_commit", "capx_commit", "model", "perturb", "self_calibrate", "geometry", "agent")
+META_DEFAULTS = {"agent": "dooms", "geometry": True}   # keys older rows were written without
 ALL_TASKS = ["cube_lifting", "cube_stack", "cube_restack", "nut_assembly", "spill_wipe", "two_arm_lift", "two_arm_handover"]
 
 
@@ -40,6 +42,23 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     p, d = k / n, 1 + z * z / n
     c, h = (p + z * z / (2 * n)) / d, z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
     return max(0.0, c - h), min(1.0, c + h)
+
+
+def spent_usd(out: Path) -> float:
+    """Model cost of a label so far: recorded episodes plus episodes stopped by an infrastructure outage."""
+    files = [*out.glob("*.jsonl"), out / "infrastructure.log"]
+    return sum(float(json.loads(l).get("cost_usd") or 0) for f in files if f.exists()
+               for l in f.read_text().splitlines() if l.strip())
+
+
+def meta_mismatch(rows: list[dict], meta: dict) -> list[str]:
+    """Settings in which earlier rows of a label differ from this run's (a resumed label must be one experiment)."""
+    bad = set()
+    for r in rows:
+        for k in META_KEYS:
+            if r.get(k, META_DEFAULTS.get(k)) != meta[k]:
+                bad.add(f"{k}: {r.get(k, META_DEFAULTS.get(k))!r} recorded, {meta[k]!r} now")
+    return sorted(bad)
 
 
 def run_task(args) -> None:
@@ -62,16 +81,17 @@ def run_task(args) -> None:
         print(f"{name:<14} self-calibration: {cal.n_points} views, fit rms {1000 * cal.rms:.1f} mm", flush=True)
     for ep in episodes:
         if a.budget is not None:
-            spent = sum(float(json.loads(l).get("cost_usd") or 0) for f in out.glob("*.jsonl")
-                        for l in f.read_text().splitlines() if l.strip())
+            spent = spent_usd(out)
             if spent >= a.budget:
                 print(f"{name:<14} budget reached (${spent:.2f} >= ${a.budget:.2f}); stopping before ep{ep:03d}", flush=True)
                 break
         t0 = time.time()
         run_dir = out / name / f"ep{ep:03d}"
         rec: dict = {"task": name, "episode": ep}
+        reset_ok, llm = False, None
         try:
             env.reset(ep)
+            reset_ok = True
             np.save(_mk(run_dir) / "initial_qpos.npy", env.initial_qpos)      # audit: the scene this episode got
             cfg["bedrock"].setdefault("retry", {"max_attempts": 3, "base_delay_s": 1.5})["network_patience_s"] = 3600
             llm = make_llm("bedrock", cfg, task, env, a.model)
@@ -85,13 +105,17 @@ def run_task(args) -> None:
             rec["dooms_error"] = res.error
         except InfrastructureDown as e:       # not the system's doing: the episode is not recorded and can be run later
             print(f"{name:<14} ep{ep:03d} stopped, not recorded: {e}", flush=True)
-            with open(out / "infrastructure.log", "a") as f:
-                f.write(json.dumps({"task": name, "episode": ep, "error": str(e)[:300], "t": time.time()}) + "\n")
+            cost = llm.usage.cost(cfg["bedrock"]["pricing"]) if llm is not None and getattr(llm, "usage", None) else 0.0
+            with open(out / "infrastructure.log", "a") as f:       # its model cost still counts against --budget
+                f.write(json.dumps({"task": name, "episode": ep, "error": str(e)[:300], "t": time.time(),
+                                    "cost_usd": cost}, default=float) + "\n")
             break
         except Exception as e:  # noqa: BLE001  a crash is a failure, with the reason kept
             rec["dooms_error"] = f"{type(e).__name__}: {e}"[:300]
             (_mk(run_dir) / "runner_traceback.txt").write_text(traceback.format_exc())
         try:
+            if not reset_ok:                  # no new scene: judging would score whatever the previous episode left
+                raise RuntimeError("the scene did not reset")
             rec["success"] = env.task_completed()                    # CaP-X's judgement, nothing else
         except Exception as e:  # noqa: BLE001
             rec["success"], rec["judge_error"] = False, f"{type(e).__name__}: {e}"[:200]
@@ -129,6 +153,10 @@ def summarise(label: str) -> str:
         rates.append(k / n)
         lines.append(f"| {name} | {n} | {k} | {k / n:.1%} | {lo:.0%}-{hi:.0%} | {mean('llm_calls'):.1f} | "
                      f"{mean('cost_usd'):.3f} | {mean('wall_s'):.0f} | {mean('steps'):.0f} |")
+    seen = {tuple(r.get(k, META_DEFAULTS.get(k)) for k in META_KEYS) for name in spec if (out / f"{name}.jsonl").exists()
+            for r in (json.loads(l) for l in (out / f"{name}.jsonl").read_text().splitlines() if l.strip())}
+    if len(seen) > 1:
+        lines.append(f"\nWARNING: this label mixes {len(seen)} different run settings ({', '.join(META_KEYS)}).")
     lines.append(f"\nMean over all {len(rates)} tasks (not attempted = 0): {sum(rates) / len(rates):.1%}. "
                  f"Total model cost: ${total_cost:.2f}")
     text = "\n".join(lines) + "\n"
@@ -157,7 +185,10 @@ def main() -> int:
                     help="stop starting episodes once this label's model cost reaches this many USD")
     a = ap.parse_args()
 
-    dirty = git("status", "--porcelain", "--untracked-files=no")
+    # tracked changes anywhere, and new files where code and settings live (an untracked module changes the run too)
+    dirty = "\n".join(x for x in (git("status", "--porcelain", "--untracked-files=no"),
+                                   git("status", "--porcelain", "--untracked-files=all", "--", "src", "configs", "scripts")) if x)
+    dirty = "\n".join(dict.fromkeys(dirty.splitlines()))
     if not a.dev and dirty:
         print("refusing a counted run with uncommitted changes:\n" + dirty)
         return 2
@@ -170,7 +201,12 @@ def main() -> int:
     work = []
     for name in a.tasks:
         f = out / f"{name}.jsonl"
-        done = {json.loads(l)["episode"] for l in f.read_text().splitlines() if l.strip()} if f.exists() else set()
+        rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.exists() else []
+        if bad := meta_mismatch(rows, meta):
+            print(f"refusing to add to label {a.label!r} ({name}): it was run with other settings:\n  " + "\n  ".join(bad)
+                  + "\nUse a new --label.")
+            return 2
+        done = {r["episode"] for r in rows}
         todo = [e for e in range(a.start, a.start + a.episodes) if e not in done]
         if todo:
             work.append((name, todo, a, meta))

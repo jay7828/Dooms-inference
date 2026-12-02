@@ -37,7 +37,8 @@ class Monitor:
         elif "open" in actions:
             self.holding = False
         elif self.holding and res.gripper_width < self.min_grasp_width:
-            if any(c.name == "Insert" for st in script.stages for c in st):
+            if any(c.name == "Insert" and (getattr(c, "start_width", None) or 0.0) >= self.min_grasp_width
+                   for st in script.stages for c in st):
                 # an insertion that finished put the object where it goes and it slipped out of the fingers there: that
                 # is a release, not a drop. Whether it really sits in place is checked after the release, as always.
                 self.holding = False

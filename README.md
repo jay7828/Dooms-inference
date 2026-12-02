@@ -70,7 +70,7 @@ random scenes, Claude Sonnet 4.5 on Amazon Bedrock, one frozen code version (tag
 results were looked at once after 50 episodes per task, and a gate of our own pointing-error study had failed before the run.
 
 **Does measuring with depth matter?** With geometric measurement off (the model's pointed pixel used as it is), Dooms
-drops to 0 / 20 on nut assembly, 4 / 20 on two-arm lift and 3 / 20 on handover, while the cube tasks are unchanged
+drops to 0 / 20 on nut assembly, 4 / 20 on two-arm lift and 3 / 20 on handover, while the cube tasks are about the same
 (pooled over six tasks, CMH p = 4e-47). A second, much simpler agent that writes Python against a small robot API
 (`src/dooms/code_agent.py`, CaP-X style) shows the same effect (40 episodes per task and condition, pooled p = 3e-6;
 for example two-arm lift 23 / 40 on vs 1 / 40 off), though it solves far fewer tasks overall. Plans written before each

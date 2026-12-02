@@ -656,11 +656,11 @@
         <tr><td>Nut assembly</td><td class="win"><span>97 / 100</span></td><td>0 / 20</td><td class="win"><span>7 / 40</span></td><td>0 / 40</td></tr>
         <tr><td>Two-arm lift</td><td class="win"><span>96 / 100</span></td><td>4 / 20</td><td class="win"><span>23 / 40</span></td><td>1 / 40</td></tr>
         <tr><td>Two-arm handover</td><td class="win"><span>98 / 100</span></td><td>3 / 20</td><td>0 / 40</td><td>0 / 40</td></tr>
-        <tr><td>Spill wiping <small>(off cannot pass: one point, no area)</small></td><td>99 / 100</td><td>0 / 20</td><td>26 / 40</td><td>4 / 40</td></tr>
+        <tr><td>Spill wiping <small>(Dooms off cannot pass: one point, no area; not pooled)</small></td><td>99 / 100</td><td>0 / 20</td><td>26 / 40</td><td>4 / 40</td></tr>
       </tbody>
     </table>
   </div>
-  <p class="caveat rv">The model points at what it means; the depth image then measures where it is (a face centre, an opening, a handle, the extent of a spill). Off uses the pointed pixel as it is. Over the six tasks where off can pass, on is better for both agents (stratified Cochran-Mantel-Haenszel test: p = 4e-47 for Dooms, p = 3e-6 for a much simpler agent that writes Python against a small robot API). It decides the precise tasks (nut, two arms) and makes no difference for cubes. Dooms off ran after the benchmark on new random scenes; the code-writing agent ran on and off at the same time. The same four-agent design was published first as <a href="https://arxiv.org/abs/2609.09808" rel="noopener">GTA-2</a> (arXiv 2609.09808), which came first and is cited as prior work. The benchmark tasks and success checks are CaP-X's CaP-Gym, used unchanged.</p>
+  <p class="caveat rv">The model points at what it means; the depth image then measures where it is (a face centre, an opening, a handle, the extent of a spill). Off uses the pointed pixel as it is. Over the six tasks where off can pass, on is better for both agents (stratified Cochran-Mantel-Haenszel test: p = 4e-47 for Dooms, p = 3e-6 for a much simpler agent that writes Python against a small robot API). It decides the precise tasks (nut, two arms) and makes little difference for cubes. Dooms off ran after the benchmark on new random scenes; the code-writing agent ran on and off at the same time. The same four-agent design was published first as <a href="https://arxiv.org/abs/2609.09808" rel="noopener">GTA-2</a> (arXiv 2609.09808), which came first and is cited as prior work. The benchmark tasks and success checks are CaP-X's CaP-Gym, used unchanged.</p>
 
   <h3 class="sub rv">Earlier: our own five tasks, 150 trials</h3>
   <div class="tblwrap rv">
