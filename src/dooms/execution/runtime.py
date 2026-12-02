@@ -50,14 +50,62 @@ class Runtime:
         """Recovery motion: open the gripper and return to the home posture (clears the camera's view)."""
         self._lift_clear()
         self.robot.set_gripper(self.robot.max_width)
+        self._joint_move(self.q_home, seconds)
+
+    def _joint_move(self, q_target: np.ndarray, seconds: float = 2.5) -> None:
+        """Smooth joint-space move to a posture."""
         q0 = self.robot.state().q.copy()
         n = int(seconds / self.dt)
         for i in range(1, n + 1):
             a = i / n
-            self.robot.set_joint_targets(q0 + (self.q_home - q0) * (a * a * (3 - 2 * a)))
+            self.robot.set_joint_targets(q0 + (q_target - q0) * (a * a * (3 - 2 * a)))
             self.robot.step()
         self._q_des = None
         self.hold(0.3)
+
+    @staticmethod
+    def _choose_yaw_branches(stage, ctx: Context) -> None:
+        """A stage that carries a held point OFFSET from the fingers (a ring held by its handle) to a target, while
+        turning the gripper to a symmetric edge: the turn decides where the hand ends up. Among the equivalent
+        orientations pick the one that keeps the hand nearest the robot base (reach), with a small cost per radian
+        of turning. Held points at the fingers (cubes) are left alone: there the choice does not matter."""
+        from ..controllers.pos_align import PosAlign, axis_vector
+        from ..controllers.yaw_align import YawAlign
+        s = ctx.state
+        held = [c for c in stage if isinstance(c, PosAlign) and c.source != "eef_tcp" and c._r_tcp is not None]
+        yaws = [c for c in stage if isinstance(c, YawAlign) and c._t is not None and c._sym < 360]
+        if not held or not yaws:
+            return
+        r_w = s.tcp_rot @ held[0]._r_tcp                        # fingers -> held point, world frame
+        if np.linalg.norm(r_w[:2]) < 0.02:
+            return
+        p = s.tcp_pos + r_w                                     # where the held point ends up: its PosAlign targets
+        for c in held:
+            if c.source == held[0].source and c._target_pos is not None:
+                n = axis_vector(ctx, c.axis)
+                p = p + n * (float(n @ c._target_pos) + c.offset - float(n @ p))
+        for y in yaws:
+            best = None
+            for rot in y.branches(ctx):
+                cr, sr = np.cos(rot), np.sin(rot)
+                r_new = np.array([cr * r_w[0] - sr * r_w[1], sr * r_w[0] + cr * r_w[1], r_w[2]])
+                cost = float(np.linalg.norm((p - r_new)[:2])) + 0.02 * abs(rot)
+                if best is None or cost < best[0]:
+                    best = (cost, rot)
+            y.choose_branch(ctx, best[1])
+
+    def _leave_home(self) -> None:
+        """A robot whose home pose sits against a joint limit (e.g. folded out of a camera's view) first moves to its
+        working posture in joint space: task-space reaches starting at a joint limit get stuck. Only from home."""
+        q_post = getattr(self.robot, "q_posture", None)
+        if q_post is None:
+            return
+        q = self.robot.state().q
+        lo, hi = self.robot.joint_limits()
+        at_home = np.linalg.norm(q - self.q_home) < 0.3          # position control stops ~0.15 rad short of a folded pose
+        empty = self.robot.state().gripper_width > 0.9 * self.robot.max_width     # nothing held (go_home opens it)
+        if at_home and empty and float(np.min(np.minimum(q - lo, hi - q))) < 0.3:
+            self._joint_move(q_post)
 
     def _lift_clear(self, below: float = 0.06, by: float = 0.04, seconds: float = 1.5) -> None:
         """A gripper resting low (on the table, beside an object) first rises straight up: swinging home through
@@ -83,7 +131,11 @@ class Runtime:
             self._q_des = s.q.copy()
         c = self.cfg["execution"]
         if levels:
-            dq = solve_stack(levels, self.robot.n_joints, c["damping"], q_post_err=self.q_home - s.q)
+            # redundancy is pulled toward the home posture, or toward the robot's own posture reference if it has one
+            # (an arm whose start pose is folded out of the camera's view should not be pulled back into it)
+            q_post = getattr(self.robot, "q_posture", None)
+            q_post = self.q_home if q_post is None else q_post
+            dq = solve_stack(levels, self.robot.n_joints, c["damping"], q_post_err=q_post - s.q)
         else:  # nothing to track (e.g. gripper-only stage): hold the pose
             dq = np.zeros(self.robot.n_joints)
         # integrate the target, but never let it run far ahead of the measured joints
@@ -93,8 +145,12 @@ class Runtime:
     def run_subtask(self, script: SubtaskScript, keypoints, on_stage_done=None) -> SubtaskResult:
         """`keypoints`: dict, or a callable returning the current keypoint snapshot (re-read at every stage)."""
         self._q_des = None
+        self._leave_home()
         c = self.cfg["execution"]
         t0 = self.robot.state().t
+        # an insertion lowers slowly and may search for the opening: it gets twice the usual time
+        from ..controllers.insert import Insert
+        limit = c["max_subtask_seconds"] * (2 if any(isinstance(x, Insert) for st in script.stages for x in st) else 1)
         stages_done = 0
         provider = keypoints
         for stage in script.stages:
@@ -102,6 +158,7 @@ class Runtime:
             ctx = Context(self.robot, self.robot.state(), keypoints, self.cfg, 0.0, self.dt)
             for ctl in stage:
                 ctl.on_stage_start(ctx)
+            self._choose_yaw_branches(stage, ctx)
             grip = [g for g in (ctl.gripper_command() for ctl in stage) if g is not None]
             if grip:
                 self.robot.set_gripper(grip[-1])
@@ -111,7 +168,7 @@ class Runtime:
             p_hold, R_hold = s0.tcp_pos.copy(), s0.tcp_rot.copy()
             while True:
                 s = self.robot.state()
-                if s.t - t0 > c["max_subtask_seconds"]:
+                if s.t - t0 > limit:
                     tctx = Context(self.robot, s, keypoints, self.cfg, ts, self.dt)
                     stuck = [ctl.describe() for ctl in stage if not ctl.finished(tctx)]
                     why = "timeout" + (f" (not converged: {'; '.join(stuck)})" if stuck else "")

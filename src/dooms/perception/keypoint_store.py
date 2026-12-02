@@ -48,6 +48,14 @@ class KeypointStore:
                 grabbed.append(n)
         return grabbed
 
+    def reattach(self, name: str, pos: np.ndarray, s: RobotState) -> float:
+        """A held keypoint was observed again at `pos` (world): correct its offset from the fingers (an object shifts
+        or turns while the gripper closes on it). Returns the correction in metres."""
+        old = self._now(name, s).pos
+        r, n = self.held[name]
+        self.held[name] = (s.tcp_rot.T @ (np.asarray(pos, dtype=float) - s.tcp_pos), n)
+        return float(np.linalg.norm(np.asarray(pos) - old))
+
     def on_release(self, s: RobotState) -> None:
         for n in list(self.held):
             self.kps[n] = self._now(n, s)

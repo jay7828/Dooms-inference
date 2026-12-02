@@ -4,11 +4,11 @@ import re
 
 from ..controllers.library import controller_doc, keypoints_in, referenced_keypoints
 from ..llm.schemas import Decomposition, KeypointRequest, ParamSpec, SkillPlan, SkillRecipe, SkillRecipes
-from ..skills import NAME_RE, SkillLibrary, instantiate
+from ..skills import NAME_RE, Skill, SkillLibrary, generalize, instantiate
 from .base import Agent
 
 EEF_VECTORS = {"eef_x", "eef_y", "eef_z", "eef_x_axis", "eef_y_axis", "eef_z_axis", "world_x", "world_y", "world_z"}
-UNIT = {"PosAlign": "m", "AxisAlign": "deg", "YawAlign": "deg", "Force": "N", "Gripper": "m"}
+UNIT = {"PosAlign": "m", "AxisAlign": "deg", "YawAlign": "deg", "Force": "N", "Insert": "m", "Gripper": "m"}
 
 
 class SkillGenerator(Agent):
@@ -42,11 +42,18 @@ class SkillGenerator(Agent):
         recipes, infos = [], []
         # a keypoint defined in ANY choice is valid for the whole plan (the agent often defines it once)
         plan_defined = {k.name: k for c in plan.choices for k in c.keypoints if k.name not in vocab}
+        # a skill CREATED in one choice may be reused by name in another choice of the same plan
+        # (e.g. "approach_from_above" for two different cubes), with or without a stored library
+        plan_skills = {c.skill_name: Skill(name=c.skill_name, description=c.description, roles=sorted(c.role_bindings),
+                                           controllers=generalize(c.recipe.controllers, c.role_bindings),
+                                           params=[p.model_copy() for p in c.recipe.params])
+                       for c in plan.choices if c.recipe is not None}
         for ch in plan.choices:
             sid = ch.subtask_id
             defined = list(plan_defined.values())
-            if ch.recipe is None:                                     # ---- reuse a stored skill
+            if ch.recipe is None:                                     # ---- reuse a stored skill (or one made in this plan)
                 sk = library.get(ch.skill_name) if library is not None else None
+                sk = sk or plan_skills.get(ch.skill_name)
                 if sk is None:
                     raise ValueError(f"subtask {sid}: '{ch.skill_name}' is not a stored skill "
                                      f"({library.names() if library else 'library disabled'}). Reuse one of those, or CREATE "
@@ -67,12 +74,13 @@ class SkillGenerator(Agent):
                 if len(ch.description.strip()) < 15:
                     raise ValueError(f"subtask {sid}: a new skill needs a general one-sentence `description`")
                 recipe = ch.recipe.model_copy(update={"subtask_id": sid, "keypoints": list(ch.recipe.keypoints) + defined})
-                unbound = [k for k in referenced_keypoints(recipe.controllers) if k not in ch.role_bindings.values()]
-                if unbound:
-                    raise ValueError(f"subtask {sid}: put every object keypoint used by the new skill into role_bindings "
-                                     f"(role name -> keypoint); missing: {unbound}")
+                # repair: a keypoint the new skill uses but did not bind becomes a role of its own (only reuse is affected)
+                for k in referenced_keypoints(recipe.controllers):
+                    if k not in ch.role_bindings.values():
+                        ch.role_bindings[k if k not in ch.role_bindings else f"{k}_role"] = k
             recipes.append(recipe)
-            infos.append({"subtask_id": sid, "skill_name": ch.skill_name, "reused": ch.recipe is None,
+            from_library = ch.recipe is None and library is not None and library.get(ch.skill_name) is not None
+            infos.append({"subtask_id": sid, "skill_name": ch.skill_name, "reused": from_library,
                           "role_bindings": dict(ch.role_bindings), "description": ch.description})
         out = SkillRecipes(recipes=recipes)
         cls._check(out, subtasks, vocab, allow_force)
@@ -96,11 +104,18 @@ class SkillGenerator(Agent):
                     raise ValueError(f"subtask {rec.subtask_id}: new keypoint '{name}' needs a precise description "
                                      "of what the vision system should point at")
             for c in rec.controllers:
+                # repair: YawAlign on a bare keypoint means that keypoint's edge axis (the only vector it can align to)
+                if c.type == "YawAlign":
+                    for attr in ("source", "target"):
+                        v = getattr(c, attr)
+                        if v and v not in ("eef_y", "eef_y_axis") and not v.endswith("_axis") and "__to__" not in v \
+                                and (v in vocab or v in defined):
+                            setattr(c, attr, f"{v}_axis")
                 if c.type == "Force" and not allow_force:
                     raise ValueError(f"subtask {rec.subtask_id}: this robot has NO force sensor, so the Force controller is not "
                                      "available. Lower onto the surface with PosAlign and a small z offset instead "
                                      "(e.g. hold the object's keypoint at its own height + 0.003 m above the surface).")
-                if c.type in ("PosAlign", "AxisAlign", "YawAlign") and not (c.source and c.target):
+                if c.type in ("PosAlign", "AxisAlign", "YawAlign", "Insert") and not (c.source and c.target):
                     raise ValueError(f"subtask {rec.subtask_id}: {c.type} needs source and target")
                 if c.type == "PosAlign" and (c.axis or "z") not in ("x", "y", "z"):
                     raise ValueError(f"subtask {rec.subtask_id}: PosAlign axis must be x, y or z")
@@ -110,7 +125,10 @@ class SkillGenerator(Agent):
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper needs action open|close|width")
                 if c.type == "Gripper" and c.action == "width" and not c.param:
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper width needs a param")
-                if c.type in ("PosAlign", "AxisAlign", "YawAlign", "Force") and not c.param:
+                if c.type == "Insert" and c.source in ("eef_tcp", None):
+                    raise ValueError(f"subtask {rec.subtask_id}: Insert moves a HELD keypoint (e.g. the centre of the held "
+                                     "object's opening), not eef_tcp")
+                if c.type in ("PosAlign", "AxisAlign", "YawAlign", "Force", "Insert") and not c.param:
                     raise ValueError(f"subtask {rec.subtask_id}: {c.type} needs a symbolic param")
                 for n in (c.source, c.target):
                     for k in keypoints_in(n):
@@ -125,7 +143,7 @@ class SkillGenerator(Agent):
                         raise ValueError(f"subtask {rec.subtask_id}: YawAlign source must be eef_y and target <keypoint>_axis")
                     if c.type == "AxisAlign" and n not in EEF_VECTORS and not (n or "").endswith(("_normal", "_norm")) and "__to__" not in (n or ""):
                         raise ValueError(f"subtask {rec.subtask_id}: AxisAlign vectors must be eef_z or <keypoint>_normal")
-            motion = ("PosAlign", "AxisAlign", "YawAlign", "Force")
+            motion = ("PosAlign", "AxisAlign", "YawAlign", "Force", "Insert")
             for g in (c for c in rec.controllers if c.type == "Gripper" and c.action == "close"):
                 if any(c.type in motion and c.stage == g.stage for c in rec.controllers):
                     raise ValueError(f"subtask {rec.subtask_id}: Gripper(close) is in the same stage as motion controllers, so the "

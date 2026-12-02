@@ -115,6 +115,9 @@ class BedrockClient:
             u = resp.get("usage", {})
             self.usage.add(CallRecord(agent, model, u.get("inputTokens", 0), u.get("outputTokens", 0),
                                       time.time() - t0))
+            if resp.get("stopReason") == "max_tokens":       # a cut-off tool call arrives as an empty / partial input
+                raise ValueError(f"{agent}: the answer was cut off at max_tokens={max_tokens} "
+                                 f"({u.get('outputTokens', 0)} tokens); answer more compactly")
             for block in resp["output"]["message"]["content"]:
                 if "toolUse" in block:
                     return schema.model_validate(block["toolUse"]["input"])

@@ -1,0 +1,60 @@
+# CaP-Gym robosuite suite at CaP-X commit 53e9966 (instructions are CaP-X's own prompts, verbatim).
+# Field values mirror the CaP-X sources noted per task. Do not edit to tune results.
+capx_commit: 53e9966d7a8e2fa7494676772bccc35280f5c0ed
+tasks:
+  cube_lifting:
+    env_class: "capx.envs.simulators.robosuite_cube_lift.FrankaRobosuiteCubeLiftLowLevel"
+    privileged: false
+    max_steps: 1500
+    control_freq: 20
+    trials: 100
+    instruction: "pick up the red cube and lift it."
+    instruction_source: "capx/envs/tasks/franka/franka_lift.py:5"
+  cube_stack:
+    env_class: "capx.envs.simulators.robosuite_cubes.FrankaRobosuiteCubesLowLevel"
+    privileged: false
+    max_steps: 1500
+    control_freq: 20
+    trials: 100
+    instruction: "Pick up the red cube and gently stack it on top of the green cube, then release it."
+    instruction_source: "capx/envs/tasks/franka/franka_pick_place.py:5"
+  cube_restack:
+    env_class: "capx.envs.simulators.robosuite_cubes_restack.FrankaRobosuiteCubesRestackLowLevel"
+    privileged: false
+    max_steps: 1500
+    control_freq: 20
+    trials: 100
+    instruction: "Gently place the red cube on top of the green cube and then open the gripper. Nothing should be dropped from a height."
+    instruction_source: "capx/envs/tasks/franka/franka_cube_restack.py:5"
+  nut_assembly:
+    env_class: "capx.envs.simulators.robosuite_nut_assembly.FrankaRobosuiteNutAssemblyVisual"
+    privileged: false
+    max_steps: 1000
+    control_freq: 20
+    trials: 100
+    instruction: "grasp and insert the `brown square nut` onto the `brown square block`."
+    instruction_source: "capx/envs/tasks/franka/franka_nut_assembly.py:16"
+  spill_wipe:
+    env_class: "capx.envs.simulators.robosuite_spill_wipe.FrankaRobosuiteSpillWipeLowLevel"
+    privileged: false
+    max_steps: 4000
+    control_freq: 20
+    trials: 100
+    instruction: "wipe up the 'brown spill'."
+    instruction_source: "capx/envs/tasks/franka/franka_spill_wipe.py:5"
+  two_arm_lift:
+    env_class: "capx.envs.simulators.robosuite_two_arm_lift.RobosuiteTwoArmLiftEnv"
+    privileged: false
+    max_steps: 5000
+    control_freq: 20
+    trials: 100
+    instruction: "The two arms should coordinate to lift a pot. Arm 0 should grasp handle 0, and Arm 1 should grasp handle 1. Then both arms should lift the pot up at the same height."
+    instruction_source: "capx/envs/tasks/franka/two_arm_lift.py:5"
+  two_arm_handover:
+    env_class: "capx.envs.simulators.robosuite_handover.RobosuiteHandoverEnv"
+    privileged: false
+    max_steps: 5000
+    control_freq: 20
+    trials: 100
+    instruction: "Arm 0 should pick up the hammer, lift it, and hand it over to Arm 1. Arm 1 should then grasp the hammer handle (not hammer head). The z-value of hammer must be between 0.15 and 0.20 during the handover to count as a success."
+    instruction_source: "capx/envs/tasks/franka/two_arm_handover.py:5"

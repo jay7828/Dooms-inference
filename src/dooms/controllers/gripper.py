@@ -30,7 +30,9 @@ class Gripper(Controller):
 
     def finished(self, ctx: Context) -> bool:
         w = ctx.state.gripper_width
-        if self._prev_w is not None and abs(w - self._prev_w) < 1e-4:
+        # still = moving slower than 5 mm/s (0.1 mm per tick at 50 Hz); a rate-independent test, so a gripper that keeps
+        # squeezing a little (robosuite's at 20 Hz) still counts as closed
+        if self._prev_w is not None and abs(w - self._prev_w) < 0.005 * ctx.dt:
             self._still += 1
         else:
             self._still = 0

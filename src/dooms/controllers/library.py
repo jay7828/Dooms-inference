@@ -5,6 +5,7 @@ import numpy as np
 
 from .axis_align import AxisAlign
 from .base import Controller
+from .insert import Insert
 from .force import Force
 from .gripper import Gripper
 from .pos_align import PosAlign
@@ -44,6 +45,17 @@ Force(axis, value)
   Guarded move: creeps along `axis` (x, y, z, or negative like -z) until a contact force of `value`
   newtons is felt at the wrist. Use it to lower something until it touches a surface.
   Parameter name: f (newtons, typically 2-5).
+
+Insert(source, target, offset)
+  Guarded insertion straight down, for putting a held object ONTO a post or INTO a hole (a ring, frame or nut over a
+  peg; a peg into a hole). Lowers the HELD point `source` (the centre of the object's opening, or the tip of a peg)
+  toward `target` (the top of the post / the mouth of the hole) until it is `offset` metres from it or rests on
+  something (seated): slowly, never pushing hard, yielding to sideways contact, and searching sideways in a small
+  spiral if it catches on the rim. `source` must be a keypoint of the grasped object; it may be away from the fingers
+  (a ring held by its handle). First carry `source` to hover a few cm above `target` with PosAlign x, y, z (squared up
+  with YawAlign if both are square), then use Insert in the next subtask; do not put PosAlign on the same source in
+  the Insert stage. It always continues down until the object rests (seated), so the depth parameter only matters as
+  a minimum. Parameter name: o_d (metres below the target, e.g. -0.2).
 
 Gripper(action)
   action = open | close | width. `open` releases, `close` grasps whatever is between the fingers,
@@ -93,6 +105,8 @@ def build_controller(spec, values: dict[str, float]) -> Controller:
         return YawAlign(spec.source, spec.target, np.deg2rad(val(90.0)), spec.priority, spec.stage)
     if t == "Force":
         return Force(spec.axis or "-z", val(3.0), spec.priority, spec.stage)
+    if t == "Insert":
+        return Insert(spec.source, spec.target, val(0.0), spec.priority, spec.stage)
     if t == "Gripper":
         width = values.get(spec.param) if spec.param else None
         return Gripper(spec.action or "open", width, spec.priority, spec.stage)

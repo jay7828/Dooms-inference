@@ -131,6 +131,12 @@ def lift_pixel(obs: RGBDObservation, name: str, u: float, v: float) -> Keypoint:
         if rms < 0.002 and cosang > 0.25:            # snap the point onto the fitted (planar) face
             pos = origin + ray * (float(n @ (c - origin)) / float(n @ ray))
             axis, sym = _top_face_axis(obs, u, v, n, c)
+            if axis is None:
+                # a close / high-resolution camera: the face can be wider than the fixed window. Retry with a window
+                # of fixed physical size (~4.5 cm half-width at this depth), so it does not depend on the camera.
+                r_px = int(np.ceil(0.045 * obs.camera.fx / max(d, 1e-3)))
+                if r_px > 16:
+                    axis, sym = _top_face_axis(obs, u, v, n, c, radius=min(r_px, 96))
     if normal is None:
         normal = np.array([0.0, 0.0, 1.0])
     return Keypoint(name, pos, normal, axis, sym)

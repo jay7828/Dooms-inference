@@ -7,6 +7,9 @@ bottle standing or lying on its side? is anything already in the box, blocking, 
 The robot only has a parallel-jaw gripper that works top-down. Plan around the state you actually see. If the task
 really cannot be done with it (e.g. an object lying down is longer than the box is wide and the task needs it
 inside), set feasible=false and explain in `reason` instead of producing a plan that cannot work.
+Before deciding that, consider every graspable PART: an object too wide for the gripper as a whole can usually be
+grasped by a narrower part (a handle, a rim, an edge, a wall), and a flat object resting flat on the table is in
+its normal pose, not fallen. Only set feasible=false when no part of the object fits the gripper.
 
 Then convert the instruction into an ORDERED list of subtasks that expose the temporal and semantic
 structure of the behaviour. Do not mention controllers, coordinates or numbers.
@@ -18,6 +21,9 @@ Guidelines
 - Typical pick-and-place: "Approach <object> for pre-grasp", "Grasp <object>", "Lift <object> up",
   "Move over <destination>", "Place down <object>", "Release and retract".
 - Stacking or other tasks follow the same pattern with the appropriate objects.
+- The plan must END in the state the instruction asks for. Release an object only when the instruction puts it
+  somewhere (place, put, stack, insert...). When the goal is the object held, lifted or raised, the last subtask
+  leaves it grasped in the air: no "Release and retract" (releasing would drop it and undo the task).
 - 4 to 8 subtasks. Use short imperative names; the description states what is true when it is done.
 - If a FAILURE CONTEXT is given, the previous attempt went wrong: plan a recovery from the CURRENT
   scene and gripper state shown, not from the beginning of the original plan.

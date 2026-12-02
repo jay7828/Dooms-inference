@@ -103,4 +103,11 @@ def describe(res: dict, name: str, nearby: dict[str, np.ndarray]) -> str:
                      f"(x={cx:.2f}, y={cy:.2f}), about {sd['size'][0] * 100:.0f} x {sd['size'][1] * 100:.0f} cm and "
                      f"{sd['height'] * 100:.0f} cm tall, comes within {sd['distance'] * 100:.0f} cm of the grasp point, so a finger "
                      "would hit it when the gripper descends.")
+    if any(abs(sd["centroid"][0] - tx) < sd["size"][0] / 2 and abs(sd["centroid"][1] - ty) < sd["size"][1] / 2
+           for sd in res["sides"]):
+        # the "obstacle" contains the grasp point: it is the object being grasped, too wide at this spot
+        parts.append("The blocking object CONTAINS the grasp point: it is the object being grasped itself, which is too "
+                     "wide (or has an opening) at this spot. Do not push anything away: grasp a different, narrower part of "
+                     "the object instead (a handle, an edge, one side of a rim or wall), with the fingers closing across "
+                     "that part, and define a new keypoint for it.")
     return " ".join(parts)
