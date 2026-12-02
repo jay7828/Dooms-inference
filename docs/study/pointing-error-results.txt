@@ -1,0 +1,76 @@
+episodes 2800 simulator crashes 0 []
+
+| task | geometry | 0 px | 2 px | 4 px | 6 px | 8 px |
+|---|---|---|---|---|---|---|
+| cube_lifting | ON | 40/40 | 40/40 | 40/40 | 40/40 | 40/40 |
+| cube_lifting | OFF | 40/40 | 40/40 | 40/40 | 39/40 | 40/40 |
+| cube_stack | ON | 40/40 | 40/40 | 40/40 | 39/40 | 39/40 |
+| cube_stack | OFF | 37/40 | 39/40 | 40/40 | 40/40 | 37/40 |
+| cube_restack | ON | 40/40 | 40/40 | 40/40 | 39/40 | 40/40 |
+| cube_restack | OFF | 40/40 | 40/40 | 40/40 | 37/40 | 39/40 |
+| nut_assembly | ON | 40/40 | 37/40 | 37/40 | 36/40 | 32/40 |
+| nut_assembly | OFF | 32/40 | 32/40 | 25/40 | 21/40 | 8/40 |
+| two_arm_lift | ON | 40/40 | 40/40 | 40/40 | 40/40 | 40/40 |
+| two_arm_lift | OFF | 40/40 | 40/40 | 40/40 | 32/40 | 26/40 |
+| two_arm_handover | ON | 40/40 | 40/40 | 40/40 | 39/40 | 39/40 |
+| two_arm_handover | OFF | 39/40 | 32/40 | 25/40 | 15/40 | 13/40 |
+| spill_wipe | ON | 40/40 | 40/40 | 40/40 | 40/40 | 40/40 |
+| spill_wipe | OFF | 0/40 | 0/40 | 0/40 | 0/40 | 0/40 |
+| mean of 6 | ON | 100% | 99% | 99% | 97% | 96% |
+| mean of 6 | OFF | 95% | 93% | 88% | 77% | 68% |
+
+sigma 0 px: Fisher two-sided, Holm-corrected over 6 tasks
+  nut_assembly      ON 40/40 (91-100%)  OFF 32/40 (65-90%)  p=0.0053 Holm=0.032 *
+  cube_stack        ON 40/40 (91-100%)  OFF 37/40 (80-97%)  p=0.24 Holm=1 
+  cube_lifting      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  cube_restack      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  two_arm_handover  ON 40/40 (91-100%)  OFF 39/40 (87-100%)  p=1 Holm=1 
+  two_arm_lift      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+
+sigma 2 px: Fisher two-sided, Holm-corrected over 6 tasks
+  two_arm_handover  ON 40/40 (91-100%)  OFF 32/40 (65-90%)  p=0.0053 Holm=0.032 *
+  nut_assembly      ON 37/40 (80-97%)  OFF 32/40 (65-90%)  p=0.19 Holm=0.96 
+  cube_lifting      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  cube_restack      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  cube_stack        ON 40/40 (91-100%)  OFF 39/40 (87-100%)  p=1 Holm=1 
+  two_arm_lift      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+
+sigma 4 px: Fisher two-sided, Holm-corrected over 6 tasks (PRIMARY)
+  two_arm_handover  ON 40/40 (91-100%)  OFF 25/40 (47-76%)  p=1.2e-05 Holm=7.3e-05 *
+  nut_assembly      ON 37/40 (80-97%)  OFF 25/40 (47-76%)  p=0.0025 Holm=0.013 *
+  cube_lifting      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  cube_restack      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  cube_stack        ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  two_arm_lift      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+
+sigma 6 px: Fisher two-sided, Holm-corrected over 6 tasks
+  two_arm_handover  ON 39/40 (87-100%)  OFF 15/40 (24-53%)  p=4.2e-09 Holm=2.5e-08 *
+  nut_assembly      ON 36/40 (77-96%)  OFF 21/40 (37-67%)  p=0.00039 Holm=0.002 *
+  two_arm_lift      ON 40/40 (91-100%)  OFF 32/40 (65-90%)  p=0.0053 Holm=0.021 *
+  cube_restack      ON 39/40 (87-100%)  OFF 37/40 (80-97%)  p=0.62 Holm=1 
+  cube_lifting      ON 40/40 (91-100%)  OFF 39/40 (87-100%)  p=1 Holm=1 
+  cube_stack        ON 39/40 (87-100%)  OFF 40/40 (91-100%)  p=1 Holm=1  ON worse
+
+sigma 8 px: Fisher two-sided, Holm-corrected over 6 tasks
+  two_arm_handover  ON 39/40 (87-100%)  OFF 13/40 (20-48%)  p=3.3e-10 Holm=2e-09 *
+  nut_assembly      ON 32/40 (65-90%)  OFF 8/40 (10-35%)  p=1.2e-07 Holm=5.8e-07 *
+  two_arm_lift      ON 40/40 (91-100%)  OFF 26/40 (50-78%)  p=3.1e-05 Holm=0.00012 *
+  cube_stack        ON 39/40 (87-100%)  OFF 37/40 (80-97%)  p=0.62 Holm=1 
+  cube_lifting      ON 40/40 (91-100%)  OFF 40/40 (91-100%)  p=1 Holm=1 
+  cube_restack      ON 40/40 (91-100%)  OFF 39/40 (87-100%)  p=1 Holm=1 
+
+pointed -> used error of all first groundings, median mm (ON):
+  cube_lifting      4 px: 6 -> 0
+  cube_lifting      8 px: 7 -> 0
+  cube_stack        4 px: 6 -> 0
+  cube_stack        8 px: 11 -> 0
+  cube_restack      4 px: 6 -> 0
+  cube_restack      8 px: 11 -> 0
+  nut_assembly      4 px: 9 -> 1
+  nut_assembly      8 px: 17 -> 1
+  two_arm_lift      4 px: 22 -> 16
+  two_arm_lift      8 px: 34 -> 23
+  two_arm_handover  4 px: 22 -> 30
+  two_arm_handover  8 px: 38 -> 46
+
+GATE 1: better at 4 px on 2/6 ['two_arm_handover', 'nut_assembly']; worse at 0 px: [] -> FAIL

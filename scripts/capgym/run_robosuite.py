@@ -45,6 +45,7 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 def run_task(args) -> None:
     name, episodes, a, meta = args
     from dooms.config import deep_update, load_config
+    from dooms.llm.bedrock_client import InfrastructureDown
     from dooms.llm.factory import make_llm
     from dooms.sim.capx_robosuite import make_env, make_pipeline, make_task
 
@@ -53,7 +54,8 @@ def run_task(args) -> None:
     task = make_task(name, spec["instruction"])                      # official instruction, no keypoint hints
     cfg = deep_update(load_config(), {"sim": {"control_hz": spec["control_freq"]},
                                       "pipeline": {"wrist_refine": False, "skill_library_dir": None,
-                                                   "record_video": True}})
+                                                   "record_video": not a.no_video,
+                                                   "geometric_grounding": not a.no_geometry}})
     env = make_env(spec["env_class"], task, cfg, spec["max_steps"], spec["privileged"], perturb=a.perturb)
     if a.self_calibrate:
         cal = env.self_calibrate()
@@ -71,10 +73,21 @@ def run_task(args) -> None:
         try:
             env.reset(ep)
             np.save(_mk(run_dir) / "initial_qpos.npy", env.initial_qpos)      # audit: the scene this episode got
+            cfg["bedrock"].setdefault("retry", {"max_attempts": 3, "base_delay_s": 1.5})["network_patience_s"] = 3600
             llm = make_llm("bedrock", cfg, task, env, a.model)
-            res = make_pipeline(env, llm, cfg, task, run_dir=run_dir).run(ep, reset=False)
+            if a.agent == "code":
+                from dooms.code_agent import CodeAgentPipeline
+                pipe = CodeAgentPipeline(env, llm, cfg, task, run_dir=run_dir)
+            else:
+                pipe = make_pipeline(env, llm, cfg, task, run_dir=run_dir)
+            res = pipe.run(ep, reset=False)
             rec |= {k: v for k, v in asdict(res).items() if k not in ("subtask_log", "advisor_log", "predicates")}
             rec["dooms_error"] = res.error
+        except InfrastructureDown as e:       # not the system's doing: the episode is not recorded and can be run later
+            print(f"{name:<14} ep{ep:03d} stopped, not recorded: {e}", flush=True)
+            with open(out / "infrastructure.log", "a") as f:
+                f.write(json.dumps({"task": name, "episode": ep, "error": str(e)[:300], "t": time.time()}) + "\n")
+            break
         except Exception as e:  # noqa: BLE001  a crash is a failure, with the reason kept
             rec["dooms_error"] = f"{type(e).__name__}: {e}"[:300]
             (_mk(run_dir) / "runner_traceback.txt").write_text(traceback.format_exc())
@@ -136,6 +149,10 @@ def main() -> int:
                     help="re-measure the camera pose with the robot's own motion before the episodes (no model calls)")
     ap.add_argument("--perturb", default="none", choices=["none", "camera", "lighting", "table", "all", "camera_stale", "all_stale"],
                     help="environment change for robustness runs (visual only; never part of the public benchmark)")
+    ap.add_argument("--no-geometry", action="store_true", help="ablation: use the model's points as they are")
+    ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--agent", default="dooms", choices=["dooms", "code"],
+                    help="dooms: the four-agent pipeline; code: the code-as-policy agent (CaP-X style, src/dooms/code_agent.py)")
     ap.add_argument("--budget", type=float, default=None,
                     help="stop starting episodes once this label's model cost reaches this many USD")
     a = ap.parse_args()
@@ -148,7 +165,7 @@ def main() -> int:
     meta = {"dev": a.dev, "dooms_commit": git("rev-parse", "HEAD") + ("-dirty" if dirty else ""),
             "capx_commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=capx, capture_output=True, text=True).stdout.strip(),
             "model": a.model or yaml.safe_load((ROOT / "configs" / "bedrock.yaml").read_text())["default_model"],
-            "label": a.label, "perturb": a.perturb, "self_calibrate": a.self_calibrate}
+            "label": a.label, "perturb": a.perturb, "self_calibrate": a.self_calibrate, "geometry": not a.no_geometry, "agent": a.agent}
     out = _mk(ROOT / "runs" / "capgym_robosuite" / a.label)
     work = []
     for name in a.tasks:

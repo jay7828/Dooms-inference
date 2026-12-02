@@ -61,8 +61,10 @@ class TwoArmPipeline(Pipeline):
         self.store.clear()
         self._looked: set[str] = set()
         if isinstance(self.grounder, VisionGrounder):
-            self.grounder.bars = True
-            self.grounder.workspace = ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30))
+            self.geo = bool(self.cfg["pipeline"].get("geometric_grounding", True))    # off only for ablations
+            self.grounder.bars = self.geo
+            if self.geo:
+                self.grounder.workspace = ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30))
 
     # ------------------------------------------------ plan structure
     @staticmethod
@@ -80,11 +82,32 @@ class TwoArmPipeline(Pipeline):
         return out
 
     @staticmethod
+    def _closing_moves(recipes) -> set[tuple[int, int]]:
+        """(recipe index, arm): the arm's move in that subtask is followed by a subtask in which the same arm only closes its
+        gripper (a plan often splits 'move to the handle' and 'close' in two). That move is a grasp approach all the same."""
+        out = set()
+        for i, r in enumerate(recipes.recipes):
+            for arm in (0, 1):
+                if not any(c.type == "PosAlign" and c.source == "eef_tcp" and c.arm == arm for c in r.controllers):
+                    continue
+                for nxt in recipes.recipes[i + 1:]:
+                    mine = [c for c in nxt.controllers if c.arm == arm]
+                    if not mine:
+                        continue
+                    if all(c.type == "Gripper" for c in mine) and any(c.action == "close" for c in mine):
+                        out.add((i, arm))
+                    break
+        return out
+
+    @staticmethod
     def _grasp_names(recipes) -> set[str]:
         out = set()
-        for r in recipes.recipes:
+        split = TwoArmPipeline._closing_moves(recipes)
+        for i, r in enumerate(recipes.recipes):
             for arm in (0, 1):
                 close = [c.stage for c in r.controllers if c.type == "Gripper" and c.action == "close" and c.arm == arm]
+                if (i, arm) in split:
+                    close = [max([c.stage for c in r.controllers] + [0]) + 1]
                 if close:
                     out |= {c.target for c in r.controllers if c.type == "PosAlign" and c.source == "eef_tcp" and c.arm == arm
                             and c.target not in ("eef_tcp", MIDPOINT) and c.stage < min(close)}
@@ -125,7 +148,7 @@ class TwoArmPipeline(Pipeline):
     def _relook(self, recipe) -> None:
         """Before a hand reaches for something the other hand holds in the air: measure where that bar really is (the object
         tips and turns while the first gripper closes on it). No model call: the tracked point says where to look."""
-        for c in recipe.controllers:
+        for c in recipe.controllers if getattr(self, "geo", True) else ():
             n = c.target
             if not (c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z" and n and self._in_air(n)
                     and c.arm not in self.store.holders(n)) or n in self._looked:
@@ -151,11 +174,15 @@ class TwoArmPipeline(Pipeline):
     def _handover_pair(recipes) -> tuple[str, str] | None:
         """(grip, take): one arm closes on `grip`, then the other closes on `take`, then the first opens."""
         closed: list[tuple[int, str]] = []
+        moved: dict[int, str] = {}                     # the last point each arm's fingers were brought to
         for r in recipes.recipes:
+            for x in r.controllers:
+                if x.type == "PosAlign" and x.source == "eef_tcp" and x.target not in ("eef_tcp", MIDPOINT):
+                    moved[x.arm] = x.target
             for c in sorted((c for c in r.controllers if c.type == "Gripper"), key=lambda c: c.stage):
                 if c.action == "close":
                     t = next((x.target for x in r.controllers if x.type == "PosAlign" and x.source == "eef_tcp" and x.arm == c.arm
-                              and x.target not in ("eef_tcp", MIDPOINT)), None)
+                              and x.target not in ("eef_tcp", MIDPOINT)), None) or moved.get(c.arm)   # close-only subtask
                     if t:
                         closed.append((c.arm, t))
                 elif c.action == "open" and len(closed) == 2 and closed[0][0] == c.arm != closed[1][0] and closed[0][1] != closed[1][1]:
@@ -163,7 +190,7 @@ class TwoArmPipeline(Pipeline):
         return None
 
     def _ground_plan(self, recipes, tag: str, names=None) -> None:
-        pair = self._handover_pair(recipes) if isinstance(self.grounder, VisionGrounder) else None
+        pair = self._handover_pair(recipes) if isinstance(self.grounder, VisionGrounder) and self.geo else None
         todo = pair is not None and any(n not in self.store.kps and (names is None or n in names) for n in pair)
         self.grounder.pair_names = set(pair) if todo else set()
         super()._ground_plan(recipes, tag, names)
@@ -207,7 +234,8 @@ class TwoArmPipeline(Pipeline):
             kp = self.store.kps.get(c.target)
             if kp is None:
                 continue
-            closes = any(x.type == "Gripper" and x.action == "close" and x.arm == c.arm and x.stage > c.stage for x in recipe.controllers)
+            closes = any(x.type == "Gripper" and x.action == "close" and x.arm == c.arm and x.stage > c.stage for x in recipe.controllers) \
+                or (self._current, c.arm) in self._closing_moves(recipes)
             rot = lambda x: x.type in ("AxisAlign", "YawAlign")
             if self._in_air(c.target) and c.arm not in self.store.holders(c.target):
                 set_rot("AxisAlign", "eef_z", f"reach_in_{c.arm}", c.arm, c.stage, 0.0, rot)

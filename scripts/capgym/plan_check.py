@@ -81,7 +81,7 @@ def truth(env, name: str) -> np.ndarray:
     if name != "hammer_grip":
         return c + ax * (half - 0.02) + [0, 0, r]
     p = c - ax * max(0.0, half - 0.075) + [0, 0, r]              # a person points at a VISIBLE part: the head may hide some
-    obs = env.render("scene")
+    obs = getattr(env, "clean_render", env.render)("scene")
     for _ in range(6):
         u, v = np.rint(to_pixel(obs, p[None])[0]).astype(int)
         if 0 <= u < 512 and 0 <= v < 512 and np.linalg.norm(points_world(obs, np.array([u]), np.array([v]))[0] - p) < 0.02:
@@ -90,11 +90,11 @@ def truth(env, name: str) -> np.ndarray:
     return p
 
 
-def stand_in(env, task: str, noise: float, rng) -> MockLLM:
+def stand_in(env, task: str, noise: float, rng, workspace: bool = True) -> MockLLM:
     kps, steps, vals = PLANS[task]
     vals = {**vals, "zero": 0.0, "down": 180.0}
     names = [n for n, _ in steps]
-    state = {"pix": {}, "ws": ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30)) if env.profile.arms == 2 else None}
+    state = {"pix": {}, "ws": ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30)) if env.profile.arms == 2 and workspace else None}
 
     def decompose(content, schema):
         return {"observations": "x", "feasible": True, "subtasks": [{"id": i + 1, "name": n, "description": n} for i, n in enumerate(names)]}
@@ -106,7 +106,7 @@ def stand_in(env, task: str, noise: float, rng) -> MockLLM:
             out.append({"subtask_id": i + 1, "skill_name": f"skill_{i + 1}", "role_bindings": {}, "description": "a skill made for this check",
                         "keypoints": [{"name": k, "description": d} for k, d in kps.items()] if i == 0 else [],
                         "recipe": {"subtask_id": i + 1, "keypoints": [], "controllers": ctl,
-                                   "params": [{"name": p, "description": "p", "unit": "deg" if p == "down" else "N" if p == "press" else "m"}
+                                   "params": [{"name": p, "description": "p", "unit": "deg" if p in ("down", "q") else "N" if p == "press" else "m"}
                                               for p in dict.fromkeys(c["param"] for c in cs if c.get("param"))]}})
         return {"choices": out}
 
@@ -137,7 +137,8 @@ def stand_in(env, task: str, noise: float, rng) -> MockLLM:
                 pts.append({"name": n, "u": float(np.clip((u - x0) * 5, 0, 480)), "v": float(np.clip((v - y0) * 5, 0, 480))})
             else:
                 obs = env.render("scene")
-                u, v = to_pixel(obs, truth(env, n)[None])[0] + rng.normal(0, noise, 2)
+                seen = getattr(env, "clean_render", env.render)("scene")      # where the true feature really is in the image
+                u, v = to_pixel(seen, truth(env, n)[None])[0] + rng.normal(0, noise, 2)
                 state["pix"][n] = (u, v)
                 if state["ws"] is not None:
                     x0, y0, k, (hh, ww) = *crop(obs)[:3], crop(obs)[3][:2]

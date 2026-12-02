@@ -6,7 +6,8 @@ import time
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import (ClientError, ConnectionClosedError, ConnectTimeoutError, EndpointConnectionError,
+                                 ReadTimeoutError)
 from pydantic import BaseModel
 
 from ..config import load_env
@@ -52,6 +53,16 @@ def _session(creds: dict | None, default_region: str):
     return boto3.Session(region_name=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or default_region)
 
 
+class InfrastructureDown(BaseException):
+    """No answer for reasons outside the system under test (network, throttling, credentials). Not an Exception on purpose:
+    it must not be recorded as a failure of an episode."""
+
+
+NETWORK = (EndpointConnectionError, ConnectTimeoutError, ReadTimeoutError, ConnectionClosedError, ConnectionError)
+INFRA_CODES = {"ExpiredToken", "ExpiredTokenException", "UnrecognizedClientException", "ThrottlingException",
+               "ServiceUnavailableException", "InternalServerException", "ModelNotReadyException", "ModelTimeoutException"}
+
+
 class BedrockClient:
     remote = True        # network calls: the session worker runs them on a helper thread so Stop can interrupt them
 
@@ -90,11 +101,28 @@ class BedrockClient:
                 "toolChoice": {"tool": {"name": tool}}},
         )
         retry = self.cfg.get("retry", {"max_attempts": 3, "base_delay_s": 1.5})
-        for attempt in range(retry["max_attempts"]):
+        patience = retry.get("network_patience_s", 0)          # > 0: wait out network / service trouble (benchmark runs)
+        t_first, attempt = time.time(), -1
+        while attempt < retry["max_attempts"] - 1:
+            attempt += 1
             t0 = time.time()
             try:
                 resp = self.client.converse(**req)
+            except NETWORK as e:
+                if not patience:
+                    raise
+                if time.time() - t_first > patience:
+                    raise InfrastructureDown(f"{type(e).__name__}: {e}"[:200]) from e
+                time.sleep(15)
+                attempt -= 1
+                continue
             except ClientError as e:
+                if patience and e.response.get("Error", {}).get("Code", "") in INFRA_CODES:
+                    if time.time() - t_first > patience:
+                        raise InfrastructureDown(str(e)[:200]) from e
+                    time.sleep(15)
+                    attempt -= 1
+                    continue
                 code = e.response.get("Error", {}).get("Code", "")
                 self.usage.add(CallRecord(agent, model, 0, 0, time.time() - t0, ok=False))
                 if code in TRANSIENT and attempt < retry["max_attempts"] - 1:

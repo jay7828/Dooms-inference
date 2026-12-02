@@ -241,7 +241,7 @@
   .trow { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 96px; gap: 28px; align-items: center; padding: 18px 0; border-bottom: 1px solid var(--line); }
   .trow .nm { font-size: 16.5px; line-height: 1.3; }
   .trow .nm small { display: block; color: var(--muted); font: 13px var(--mono); margin-top: 3px; }
-  .trow .sqs { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 5px; max-width: 760px; }
+  .trow .sqs { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); gap: 3px; max-width: 760px; }
   .sq { display: block; aspect-ratio: 1; border-radius: 4px; background: var(--accent); }
   .sq.miss { background: transparent; box-shadow: inset 0 0 0 2px var(--text); }
   .trow .sq { cursor: default; transition: transform .2s var(--ease); }
@@ -329,7 +329,7 @@
     .diagram.in .n.a rect { animation: think 5.2s ease-in-out 2.2s infinite; }
     @keyframes think { 0%, 30%, 100% { fill: var(--node-a); } 12% { fill: var(--node-a-hot); } }
     .trials .sq { opacity: 0; transform: scale(.3); }
-    .trials.in .sq { opacity: 1; transform: none; transition: opacity .35s var(--ease), transform .45s var(--ease); transition-delay: calc(var(--k) * 14ms + var(--r) * 110ms); }
+    .trials.in .sq { opacity: 1; transform: none; transition: opacity .35s var(--ease), transform .45s var(--ease); transition-delay: calc(var(--k) * 5ms + var(--r) * 110ms); }
     .trials.in .sq:hover { transition-delay: 0s; transform: scale(1.35); }
     .poster .play { animation: beat 2.4s var(--ease) infinite; }
     @keyframes beat { 0%, 100% { box-shadow: 0 0 0 0 rgba(255,255,255,.45); } 60% { box-shadow: 0 0 0 26px rgba(255,255,255,0); } }
@@ -359,7 +359,7 @@
     .params div { grid-template-columns: 4.8em 4.6em 1fr; gap: 10px; }
     .bento { grid-template-columns: minmax(0, 1fr); }
     .uses { grid-template-columns: minmax(0, 1fr); } .uses > div, .uses > div + div { padding: 26px 0; border-left: 0; } .uses > div + div { border-top: 1px solid var(--line); }
-    .trow { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; } .trow .sqs { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(15, minmax(0, 1fr)); }
+    .trow { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; } .trow .sqs { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(25, minmax(0, 1fr)); }
     h3.sub { margin-top: 56px; }
     .c-axis, .c-arms, .c-lib, .c-adv, .c-web { grid-column: auto; grid-row: auto; }
     .c-arms img { max-height: 340px; }
@@ -432,9 +432,9 @@
 </div><div class="hero-fade"></div></header>
 
 <section class="strip" aria-label="Key numbers"><div class="wrap">
-  <div class="it"><b>94.7%</b><span>accuracy with Claude planning: 142 of 150 simulated trials solved</span></div>
-  <div class="it"><b>5 × 30</b><span>tasks and random seeds each, no demonstrations</span></div>
-  <div class="it"><b>$0.13</b><span>of Claude calls per task, 8 calls on average</span></div>
+  <div class="it"><b>97.1%</b><span>on the public CaP-Gym robosuite benchmark: 680 of 700 simulated episodes solved</span></div>
+  <div class="it"><b>7 × 100</b><span>tasks and fresh random scenes each, no demonstrations</span></div>
+  <div class="it"><b>$0.16</b><span>of Claude calls per episode, 7 calls on average</span></div>
   <div class="it"><b>0</b><span>servers needed to run the simulator</span></div>
 </div></section>
 
@@ -635,14 +635,31 @@
 
 <section id="results"><div class="wrap">
   <div class="head rv">
-    <h2>94.7% accuracy over 150 trials with Claude</h2>
-    <p class="lede">Claude Sonnet 4.5 on Amazon Bedrock plans, a Franka Panda acts. Five tasks, 30 random seeds each, scored by the simulator's own ground truth. Each square is one trial.</p>
+    <h2>97.1% on the public CaP-Gym benchmark</h2>
+    <p class="lede">The seven robosuite tasks of CaP-Gym (CaP-X), with their own instructions, step budgets and success check. Claude Sonnet 4.5 on Amazon Bedrock plans; one or two Franka Panda arms act. 100 fresh random scenes per task. Each square is one episode.</p>
   </div>
-  <div class="trials rv" id="trials" role="img" aria-label="Accuracy per task with Claude planning, 94.7% overall: bottle in box 30 of 30, red cube in box 29 of 30, stack red on blue 29 of 30, blue cube in box on a cluttered table 29 of 30, stack blue on red on a cluttered table 25 of 30."></div>
+  <div class="trials rv" id="trials" role="img" aria-label="CaP-Gym robosuite, 100 episodes per task, 97.1% mean: cube lifting 99 of 100, cube stacking 97, cube restacking 94, nut assembly 97, spill wiping 99, two-arm lift 96, two-arm handover 98."></div>
   <div class="tkey rv"><span><i class="sq"></i>Solved</span><span><i class="sq miss"></i>Not solved</span></div>
-  <p class="caveat rv">No demonstrations and no training: each trial is a fresh plan from one sentence and one camera frame. Accuracy is the share of trials where the object ended up where the task asked: 142 of 150, with a 95% interval of 89.8% to 97.3%. In every miss the arm finished its plan but the object was not in place. Simulation only; nothing here was measured on physical hardware.</p>
+  <p class="caveat rv">One frozen code version and one model for all 700 episodes; CaP-X's own task_completed() is the only judge. Mean of the seven task rates: 97.1% (680 of 700). Model cost $111 in total, $0.16 per episode. The code was changed after earlier checks failed, results were looked at once after 50 episodes per task (the run would have stopped below 80%), and an earlier gate of our own study had failed before the run: all of it is written up in <a href="https://github.com/jay7828/Dooms-inference/tree/main/docs/study">docs/study</a>. Simulation only; nothing here was measured on physical hardware.</p>
 
-  <h3 class="sub rv">What each task cost</h3>
+  <h3 class="sub rv">Does measuring with depth matter?</h3>
+  <div class="tblwrap rv">
+    <table class="tbl">
+      <thead><tr><th>Task</th><th>Dooms, depth measurement on</th><th>Dooms, off</th><th>Code-writing agent, on</th><th>Code-writing agent, off</th></tr></thead>
+      <tbody>
+        <tr><td>Cube lifting</td><td>99 / 100</td><td>20 / 20</td><td>40 / 40</td><td>40 / 40</td></tr>
+        <tr><td>Cube stacking</td><td>97 / 100</td><td>20 / 20</td><td>38 / 40</td><td>36 / 40</td></tr>
+        <tr><td>Cube restacking</td><td>94 / 100</td><td>17 / 20</td><td>20 / 40</td><td>17 / 40</td></tr>
+        <tr><td>Nut assembly</td><td class="win"><span>97 / 100</span></td><td>0 / 20</td><td class="win"><span>7 / 40</span></td><td>0 / 40</td></tr>
+        <tr><td>Two-arm lift</td><td class="win"><span>96 / 100</span></td><td>4 / 20</td><td class="win"><span>23 / 40</span></td><td>1 / 40</td></tr>
+        <tr><td>Two-arm handover</td><td class="win"><span>98 / 100</span></td><td>3 / 20</td><td>0 / 40</td><td>0 / 40</td></tr>
+        <tr><td>Spill wiping <small>(off cannot pass: one point, no area)</small></td><td>99 / 100</td><td>0 / 20</td><td>26 / 40</td><td>4 / 40</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="caveat rv">The model points at what it means; the depth image then measures where it is (a face centre, an opening, a handle, the extent of a spill). Off uses the pointed pixel as it is. Over the six tasks where off can pass, on is better for both agents (stratified Cochran-Mantel-Haenszel test: p = 4e-47 for Dooms, p = 3e-6 for a much simpler agent that writes Python against a small robot API). It decides the precise tasks (nut, two arms) and makes no difference for cubes. Dooms off ran after the benchmark on new random scenes; the code-writing agent ran on and off at the same time. The four-agent design closely matches GTA-2 (arXiv 2609.09808), which came first and is cited as prior work.</p>
+
+  <h3 class="sub rv">Earlier: our own five tasks, 150 trials</h3>
   <div class="tblwrap rv">
     <table class="tbl">
       <thead><tr><th>Task</th><th>Accuracy</th><th class="num">Model calls</th><th class="num">Cost</th><th class="num">Planning time</th><th class="num">Grounding error</th></tr></thead>
@@ -655,7 +672,7 @@
       </tbody>
     </table>
   </div>
-  <p class="caveat rv">Averages per trial. Cost is computed from token counts at list price. With the scripted reference planner in place of Claude, the same five Franka tasks solve 250 of 250 trials (50 seeds each), which isolates grounding, control and execution from planning.</p>
+  <p class="caveat rv">Claude planning, 30 random seeds per task, scored by the simulator's ground truth: 142 of 150 (94.7%, 95% interval 89.8% to 97.3%). Averages per trial. Cost is computed from token counts at list price. With the scripted reference planner in place of Claude, the same five Franka tasks solve 250 of 250 trials (50 seeds each), which isolates grounding, control and execution from planning.</p>
 </div></section>
 
 <section id="code"><div class="wrap">
@@ -763,14 +780,15 @@ uv pip install --python .venv/bin/python -e ".[dev]"
     $("#hero").addEventListener("pointermove", (e) => { const r = e.currentTarget.getBoundingClientRect(); e.currentTarget.style.setProperty("--hx", e.clientX - r.left + "px"); e.currentTarget.style.setProperty("--hy", e.clientY - r.top + "px"); });
   }
 
-  /* trials: runs/trials_claude (scripts/run_trials.py --llm bedrock --seeds 30), Franka tasks. misses = seeds that failed */
-  const N = 30;
+  /* trials: CaP-Gym robosuite, label public-v10 (tag bench-robosuite-v10, scripts/capgym/run_robosuite.py), 100 episodes
+     per task. misses = episodes CaP-X's task_completed() judged unsolved */
+  const N = 100;
   const TRIALS = [
-    ["Put the bottle in the box", []], ["Put the red cube in the box", [12]], ["Stack red on blue", [0]],
-    ["Blue cube in the box, cluttered table", [25]], ["Stack blue on red, cluttered table", [2, 5, 11, 13, 22]],
+    ["Cube lifting", [56]], ["Cube stacking", [28, 42, 88]], ["Cube restacking", [4, 14, 21, 57, 62, 65]],
+    ["Nut assembly", [31, 32, 37]], ["Spill wiping", [76]], ["Two-arm lift", [34, 43, 77, 86]], ["Two-arm handover", [15, 35]],
   ];
   $("#trials").innerHTML = TRIALS.map(([name, miss], r) => `<div class="trow"><div class="nm">${name}</div><div class="sqs">${
-    Array.from({ length: N }, (_, k) => `<i class="sq${miss.includes(k) ? " miss" : ""}" style="--k:${k};--r:${r}" data-tip="seed ${k}: ${miss.includes(k) ? "not solved" : "solved"}"></i>`).join("")
+    Array.from({ length: N }, (_, k) => `<i class="sq${miss.includes(k) ? " miss" : ""}" style="--k:${k};--r:${r}" data-tip="episode ${k}: ${miss.includes(k) ? "not solved" : "solved"}"></i>`).join("")
   }</div><div class="ct">${Math.round((100 * (N - miss.length)) / N)}%<small>${N - miss.length} / ${N}</small></div></div>`).join("");
   const tip = document.createElement("div"); tip.className = "tip"; document.body.appendChild(tip);
   $("#trials").addEventListener("pointermove", (e) => { const t = e.target.closest("[data-tip]"); if (!t) return (tip.style.opacity = 0); const b = t.getBoundingClientRect(); tip.textContent = t.dataset.tip; tip.style.left = b.left + b.width / 2 + "px"; tip.style.top = b.top + "px"; tip.style.opacity = 1; });

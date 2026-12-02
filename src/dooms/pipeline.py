@@ -38,6 +38,7 @@ MAX_EPISODE_SIM_SECONDS = 240.0
 GRASP_TCP_MIN = 0.012          # m: never push the fingertips lower than this above the table for a searched grasp
 HOVER_MIN = 0.05              # m: carry a held opening at least this far above the post before inserting
 PUT_BACK = 0.03                # m: putting an object down this close to where it was picked up changes nothing
+STACKED_ON = 0.045             # m: a point this close sideways and higher than the grasped one is on the object grasped
 MAX_PLAN_ROUNDS = 2
 WIPE_AGAIN = 4                 # go over what is left of a wiped area at most this many more times
 WIPE_FIRM, WIPE_MAX = 40.0, 90.0    # N: a wipe presses at least this hard; repeated ones harder, up to the maximum
@@ -551,11 +552,14 @@ class Pipeline:
             for c in r.controllers:
                 if c.type == "PosAlign" and c.axis == "x" and c.source in grasps and c.target not in (None, "eef_tcp", c.source):
                     a, b = self.store.kps.get(c.source), self.store.kps.get(c.target)
-                    if a is not None and b is not None and np.linalg.norm(a.pos[:2] - b.pos[:2]) < PUT_BACK:
-                        if b.pos[2] > a.pos[2] + 0.015:
-                            return (f"'{c.target}' is directly ABOVE '{c.source}': that object stands on the one the plan picks up, so "
-                                    "it cannot be picked up and put on top of it. First move the upper object to a free place "
-                                    "(an empty spot on the table), then continue.")
+                    d = np.linalg.norm(a.pos[:2] - b.pos[:2]) if a is not None and b is not None else np.inf
+                    # the grasp point of a cube with another on top of it is on the part still visible: its edge, up to
+                    # about a cube's width from the upper one's centre
+                    if d < STACKED_ON and b.pos[2] > a.pos[2] + 0.015:
+                        return (f"'{c.target}' is directly ABOVE '{c.source}': that object stands on the one the plan picks up, so "
+                                "it cannot be picked up and put on top of it. First move the upper object to a free place "
+                                "(an empty spot on the table), then continue.")
+                    if d < PUT_BACK:
                         return (f"the plan picks up the object at '{c.source}' and puts it down at '{c.target}', which is where it was "
                                 "picked up: that changes nothing. Compare the arrangement the instruction asks for (which object "
                                 "must end up on or in which) with the arrangement in the image, and plan to reach the former.")

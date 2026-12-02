@@ -37,10 +37,37 @@ GTA-2 later and cite it as prior work: the agent architecture is not claimed as 
 
 ## Results
 
-All numbers are **simulation only**, scored by the simulator's ground-truth predicate (`inside` / `on_top`), all or
-nothing. Nothing here was measured on physical hardware.
+All numbers are **simulation only**. Nothing here was measured on physical hardware.
 
-### Claude Sonnet 4.5 on Amazon Bedrock, 30 seeds per task
+### Public benchmark: CaP-Gym robosuite (CaP-X), 100 episodes per task
+
+The seven robosuite tasks of CaP-Gym with their own instructions, step budgets and judge (`task_completed()`), fresh
+random scenes, Claude Sonnet 4.5 on Amazon Bedrock, one frozen code version (tag `bench-robosuite-v10`).
+
+| Task | Solved | 95% CI |
+| --- | --- | --- |
+| Cube lifting | 99 / 100 | 95%-100% |
+| Cube stacking | 97 / 100 | 92%-99% |
+| Cube restacking | 94 / 100 | 88%-97% |
+| Nut assembly | 97 / 100 | 92%-99% |
+| Spill wiping | 99 / 100 | 95%-100% |
+| Two-arm lift | 96 / 100 | 90%-98% |
+| Two-arm handover | 98 / 100 | 93%-99% |
+
+**Mean of the seven tasks: 97.1%** (680 / 700), model cost $111 ($0.16 per episode). Read with the disclosures in
+[docs/study/pointing-error-plan.md](docs/study/pointing-error-plan.md): the code was changed after earlier checks failed,
+results were looked at once after 50 episodes per task, and a gate of our own pointing-error study had failed before the run.
+
+**Does measuring with depth matter?** With geometric measurement off (the model's pointed pixel used as it is), Dooms
+drops to 0 / 20 on nut assembly, 4 / 20 on two-arm lift and 3 / 20 on handover, while the cube tasks are unchanged
+(pooled over six tasks, CMH p = 4e-47). A second, much simpler agent that writes Python against a small robot API
+(`src/dooms/code_agent.py`, CaP-X style) shows the same effect (40 episodes per task and condition, pooled p = 3e-6;
+for example two-arm lift 23 / 40 on vs 1 / 40 off), though it solves far fewer tasks overall. Plans written before each
+run, results and caveats: [docs/study/](docs/study/).
+
+### Our own tasks: Claude Sonnet 4.5 on Amazon Bedrock, 30 seeds per task
+
+Scored by the simulator's ground-truth predicate (`inside` / `on_top`), all or nothing.
 
 | Task | Arm | Solved | 95% CI | Model calls | Cost | Planning time |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -1,0 +1,45 @@
+pointing: 480 episodes, simulator crashes 0, errors 53
+depth2: 480 episodes, simulator crashes 0, errors 64
+depth5: 480 episodes, simulator crashes 0, errors 74
+cam05: 480 episodes, simulator crashes 0, errors 70
+cam1: 480 episodes, simulator crashes 0, errors 164
+
+| task (4 px) | geometry | pointing | depth2 | depth5 | cam05 | cam1 |
+|---|---|---|---|---|---|---|
+| cube_lifting | ON | 40/40 | 40/40 | 40/40 | 40/40 | 39/40 |
+| cube_lifting | OFF | 40/40 | 39/40 | 40/40 | 40/40 | 39/40 |
+| cube_stack | ON | 40/40 | 40/40 | 39/40 | 40/40 | 39/40 |
+| cube_stack | OFF | 40/40 | 37/40 | 39/40 | 38/40 | 38/40 |
+| cube_restack | ON | 40/40 | 40/40 | 40/40 | 40/40 | 38/40 |
+| cube_restack | OFF | 40/40 | 40/40 | 40/40 | 39/40 | 36/40 |
+| nut_assembly | ON | 37/40 | 36/40 | 33/40 | 39/40 | 17/40 |
+| nut_assembly | OFF | 25/40 | 15/40 | 4/40 | 22/40 | 6/40 |
+| two_arm_lift | ON | 40/40 | 40/40 | 40/40 | 39/40 | 25/40 |
+| two_arm_lift | OFF | 40/40 | 40/40 | 40/40 | 37/40 | 24/40 |
+| two_arm_handover | ON | 40/40 | 40/40 | 40/40 | 31/40 | 18/40 |
+| two_arm_handover | OFF | 25/40 | 22/40 | 23/40 | 22/40 | 13/40 |
+| mean of 6 | ON | 98.8% | 98.3% | 96.7% | 95.4% | 73.3% |
+| mean of 6 | OFF | 87.5% | 80.4% | 77.5% | 82.5% | 65.0% |
+
+pointing: ON vs OFF, Holm over 6: two_arm_handover 7.3e-05*, nut_assembly 0.013*, cube_lifting 1, cube_restack 1, cube_stack 1, two_arm_lift 1
+  median used error ON, mm: cube_lifting 0, cube_stack 0, cube_restack 0, nut_assembly 1, two_arm_lift 16, two_arm_handover 30
+
+depth2: ON vs OFF, Holm over 6: two_arm_handover 3.8e-06*, nut_assembly 7.5e-06*, cube_stack 0.96, cube_lifting 1, cube_restack 1, two_arm_lift 1
+  ON vs its main-study 4 px cell: cube_lifting 1, cube_restack 1, cube_stack 1, nut_assembly 1, two_arm_handover 1, two_arm_lift 1
+  OFF vs its main-study 4 px cell: nut_assembly 0.26, cube_stack 1, two_arm_handover 1, cube_lifting 1, cube_restack 1, two_arm_lift 1
+  median used error ON, mm: cube_lifting 6, cube_stack 3, cube_restack 6, nut_assembly 1, two_arm_lift 16, two_arm_handover 30
+
+depth5: ON vs OFF, Holm over 6: nut_assembly 2.4e-10*, two_arm_handover 8.7e-06*, cube_lifting 1, cube_restack 1, cube_stack 1, two_arm_lift 1
+  ON vs its main-study 4 px cell: nut_assembly 1, cube_lifting 1, cube_restack 1, cube_stack 1, two_arm_handover 1, two_arm_lift 1
+  OFF vs its main-study 4 px cell: nut_assembly 9e-06*, two_arm_handover 1, cube_lifting 1, cube_restack 1, cube_stack 1, two_arm_lift 1
+  median used error ON, mm: cube_lifting 6, cube_stack 4, cube_restack 6, nut_assembly 2, two_arm_lift 17, two_arm_handover 30
+
+cam05: ON vs OFF, Holm over 6: nut_assembly 4.8e-05*, two_arm_handover 0.29, cube_stack 1, two_arm_lift 1, cube_lifting 1, cube_restack 1
+  ON vs its main-study 4 px cell: two_arm_handover 0.014*, nut_assembly 1, cube_lifting 1, cube_restack 1, cube_stack 1, two_arm_lift 1
+  OFF vs its main-study 4 px cell: two_arm_lift 1, cube_stack 1, nut_assembly 1, two_arm_handover 1, cube_lifting 1, cube_restack 1
+  median used error ON, mm: cube_lifting 5, cube_stack 5, cube_restack 6, nut_assembly 10, two_arm_lift 18, two_arm_handover 38
+
+cam1: ON vs OFF, Holm over 6: nut_assembly 0.075, two_arm_handover 1, cube_restack 1, cube_lifting 1, cube_stack 1, two_arm_lift 1
+  ON vs its main-study 4 px cell: two_arm_handover 5e-08*, nut_assembly 1.2e-05*, two_arm_lift 4.8e-05*, cube_restack 1, cube_lifting 1, cube_stack 1
+  OFF vs its main-study 4 px cell: two_arm_lift 2.8e-05*, nut_assembly 0.00012*, two_arm_handover 0.053, cube_restack 0.35, cube_stack 0.99, cube_lifting 1
+  median used error ON, mm: cube_lifting 11, cube_stack 10, cube_restack 11, nut_assembly 20, two_arm_lift 32, two_arm_handover 48
