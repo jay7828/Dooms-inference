@@ -1,5 +1,7 @@
 # Pointing-error study: plan (written 2026-12-02, before any run of the study)
 
+> **Credit:** the same four-agent, task-axis design was published first as GTA-2 (Seker, Aggarwal, Wickramarachchi, Francis, Kroemer, [arXiv 2609.09808](https://arxiv.org/abs/2609.09808); see also GTA-1, [arXiv 2505.11680](https://arxiv.org/abs/2505.11680)). We credit it as prior work and do not claim the design as new; what this repository adds is listed under [Credit and prior work](https://github.com/jay7828/Dooms-inference#credit-and-prior-work).
+
 Question: how does pointing error change the success of a zero-shot manipulation pipeline, and how much does geometric
 measurement recover? No model calls; a stand-in gives fixed plans and points at the true feature + Gaussian pixel noise.
 

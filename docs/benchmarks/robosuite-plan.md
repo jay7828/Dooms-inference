@@ -1,5 +1,7 @@
 # Plan: Dooms on the CaP-Gym robosuite suite
 
+> **Credit:** the same four-agent, task-axis design was published first as GTA-2 (Seker, Aggarwal, Wickramarachchi, Francis, Kroemer, [arXiv 2609.09808](https://arxiv.org/abs/2609.09808); see also GTA-1, [arXiv 2505.11680](https://arxiv.org/abs/2505.11680)). We credit it as prior work and do not claim the design as new; what this repository adds is listed under [Credit and prior work](https://github.com/jay7828/Dooms-inference#credit-and-prior-work).
+
 Status: counted runs v1 and v2 done; code frozen at tag `bench-robosuite-v3` for counted run v3 (2026-11-28). Branch `feat/robosuite-benchmark`.
 
 ## Goal

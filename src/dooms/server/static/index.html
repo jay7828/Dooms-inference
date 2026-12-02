@@ -252,6 +252,8 @@
   .tkey .sq { display: inline-block; width: 13px; vertical-align: -2px; margin-right: 8px; }
   .tip { position: fixed; z-index: 60; pointer-events: none; background: var(--text); color: var(--bg); font: 13px var(--mono); padding: 6px 10px; border-radius: 8px; opacity: 0; transition: opacity .15s; transform: translate(-50%, calc(-100% - 12px)); white-space: nowrap; }
   h3.sub { margin: 84px 0 28px; font-size: 28px; }
+  .credit { margin-top: 18px; max-width: 760px; padding: 14px 18px; border: 1px solid var(--line-2); border-radius: 12px; color: var(--text-2); font-size: 15.5px; line-height: 1.55; }
+  .credit a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
   .foot-brand { display: inline-flex; align-items: center; gap: 10px; } .foot-brand .logo { width: 22px; height: 22px; }
 
   /* results */
@@ -465,6 +467,7 @@
   <div class="head rv">
     <h2>Four small agents, not one large prompt</h2>
     <p class="lede">Each agent has one job and a typed output. Their answers compile into a stack of task-axis controllers that runs at control rate, with no model in the loop.</p>
+    <p class="credit">The same four-agent, task-axis design was published first as <a href="https://arxiv.org/abs/2609.09808" rel="noopener">GTA-2</a> by Seker, Aggarwal, Wickramarachchi, Francis and Kroemer, building on <a href="https://arxiv.org/abs/2505.11680" rel="noopener">GTA-1</a>. We credit it as prior work and do not claim the design as new. What Dooms adds: measuring the pointed keypoints with depth, plan and release checks, camera self-calibration, two arms, and the benchmark runs below.</p>
   </div>
   <div class="diagram rv" id="diagram">
     <svg viewBox="0 0 1180 540" role="img" aria-label="Pipeline diagram: a sentence and a camera frame go to the Scout, Composer, Tuner and Spotter agents, whose outputs are compiled into a controller stack that drives the arm. Failures loop back to the Scout.">
@@ -657,7 +660,7 @@
       </tbody>
     </table>
   </div>
-  <p class="caveat rv">The model points at what it means; the depth image then measures where it is (a face centre, an opening, a handle, the extent of a spill). Off uses the pointed pixel as it is. Over the six tasks where off can pass, on is better for both agents (stratified Cochran-Mantel-Haenszel test: p = 4e-47 for Dooms, p = 3e-6 for a much simpler agent that writes Python against a small robot API). It decides the precise tasks (nut, two arms) and makes no difference for cubes. Dooms off ran after the benchmark on new random scenes; the code-writing agent ran on and off at the same time. The four-agent design closely matches GTA-2 (arXiv 2609.09808), which came first and is cited as prior work.</p>
+  <p class="caveat rv">The model points at what it means; the depth image then measures where it is (a face centre, an opening, a handle, the extent of a spill). Off uses the pointed pixel as it is. Over the six tasks where off can pass, on is better for both agents (stratified Cochran-Mantel-Haenszel test: p = 4e-47 for Dooms, p = 3e-6 for a much simpler agent that writes Python against a small robot API). It decides the precise tasks (nut, two arms) and makes no difference for cubes. Dooms off ran after the benchmark on new random scenes; the code-writing agent ran on and off at the same time. The same four-agent design was published first as <a href="https://arxiv.org/abs/2609.09808" rel="noopener">GTA-2</a> (arXiv 2609.09808), which came first and is cited as prior work. The benchmark tasks and success checks are CaP-X's CaP-Gym, used unchanged.</p>
 
   <h3 class="sub rv">Earlier: our own five tasks, 150 trials</h3>
   <div class="tblwrap rv">
