@@ -15,7 +15,7 @@ from .agents.base import AgentError
 from .agents.parameter_setter import ParameterSetter
 from .agents.skill_generator import SkillGenerator
 from .agents.task_decomposer import TaskDecomposer
-from .agents.vision_grounder import GroundingError, OracleGrounder, VisionGrounder
+from .agents.vision_grounder import GEO_FACTORS, GroundingError, OracleGrounder, VisionGrounder
 from .bench.success_checks import evaluate
 from .execution.compiler import compile_subtask
 from .execution.runtime import Runtime
@@ -106,8 +106,12 @@ class Pipeline:
         self.paramset = ParameterSetter(llm, bc)
         self.grounder = (OracleGrounder(env) if pc["grounding"] == "oracle"
                          else VisionGrounder(llm, bc, refine_iters=pc["refine_iters"]))
+        # sub-switches of geometric grounding (ablation only): all on unless the whole switch is off
+        geo = bool(pc.get("geometric_grounding", True))
+        self.gf = {k: geo and bool(v) for k, v in {**GEO_FACTORS, **(pc.get("geometry_factors") or {})}.items()}
         if isinstance(self.grounder, VisionGrounder):
             self.grounder.geometric = pc.get("geometric_grounding", True)
+            self.grounder.factors = self.gf
             self.grounder.max_open, self.grounder.finger = env.max_width, env.profile.finger
         self.runtime = Runtime(env, cfg, env.q_home)
         self.monitor = Monitor(getattr(env, "grasp_min_width", env.profile.grasp_min_width))
@@ -256,15 +260,16 @@ class Pipeline:
                                                      priority=2, stage=stage))
             values[name] = deg
 
+        F = self.gf
         for c in list(recipe.controllers):
-            if c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z" and c.target in g.grasp_measured:
+            if F["grasp"] and c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z" and c.target in g.grasp_measured:
                 yaw(c.target, 90.0, c.stage, override=True)
                 if any(x.type == "Gripper" and x.action == "close" for x in recipe.controllers):
                     z = float(self.store.kps[c.target].pos[2]) if c.target in self.store.kps else 0.02
                     lowest = min(GRASP_TCP_MIN - z, -0.002)
                     values[c.param] = float(np.clip(values[c.param], lowest, max(lowest, -0.006)))
         for c in list(recipe.controllers):
-            if c.type == "Wipe":
+            if F["wipe"] and c.type == "Wipe":
                 values[c.param] = max(values[c.param], WIPE_FIRM)
                 if not any(x.type == "AxisAlign" and x.stage == c.stage for x in recipe.controllers):
                     recipe.controllers.append(ControllerSpec(type="AxisAlign", source="eef_z", target="world_z",
@@ -272,26 +277,26 @@ class Pipeline:
                     values["geo_flat"] = 180.0
         pairs = {(c.source, c.target) for r in recipes.recipes for c in r.controllers if c.type == "Insert"}
         for c in list(recipe.controllers):
-            if (c.source, c.target) in pairs and c.type in ("PosAlign", "Insert"):
+            if F["insert_yaw"] and (c.source, c.target) in pairs and c.type in ("PosAlign", "Insert"):
                 kp = self.store.kps.get(c.target)
                 if kp is not None and kp.axis is not None and c.target in g.measured:
                     yaw(c.target, 0.0, c.stage, override=False)
         # the point that is inserted is the point to hover over the post (not the handle the object is held by)
-        for src, dst in pairs:
+        for src, dst in (pairs if F["insert_swap"] else ()):
             for c in recipe.controllers:
                 if c.type == "PosAlign" and c.target == dst and c.source != src and c.source in self.store.held \
                         and src in self.store.held:
                     c.source = src
         # a top-down gripper stays pointing down while it moves a held object, even if the plan forgot to say so
         for st in {c.stage for c in recipe.controllers if c.type in ("PosAlign", "Insert") and c.source in self.store.held}:
-            if not any(c.type == "AxisAlign" and c.stage == st for c in recipe.controllers):
+            if F["hold_down"] and not any(c.type == "AxisAlign" and c.stage == st for c in recipe.controllers):
                 recipe.controllers.append(ControllerSpec(type="AxisAlign", source="eef_z", target="world_z",
                                                          param="geo_down", priority=2, stage=st))
                 values["geo_down"] = 180.0
         # carry up first, then across: at low height the held object would hit the post / the object it goes onto
         zs = [c for c in recipe.controllers if c.type == "PosAlign" and c.axis == "z" and c.stage == 0
               and c.source in self.store.held and c.target not in ("eef_tcp", c.source) and c.target in self.store.kps]
-        if zs and not any(c.type in ("Insert", "Force", "Gripper") and c.stage == 0 for c in recipe.controllers):
+        if F["carry"] and zs and not any(c.type in ("Insert", "Force", "Gripper") and c.stage == 0 for c in recipe.controllers):
             c = zs[0]
             if (c.source, c.target) in pairs:
                 values[c.param] = max(values[c.param], HOVER_MIN)
@@ -601,7 +606,7 @@ class Pipeline:
     def _check_obstacles(self, recipes, params) -> str | None:
         """Depth-based clearance check at every grasp target: would a finger hit a neighbouring object?"""
         obs = self._without_arm(self.env.render("scene"))
-        geo = isinstance(self.grounder, VisionGrounder) and self.grounder.geometric
+        geo = isinstance(self.grounder, VisionGrounder) and self.grounder.geometric and self.gf["clearance"]
         if obs.depth is None:                                   # RGB-only camera: no height map to check against
             return None
         for recipe in recipes.recipes:
@@ -615,6 +620,7 @@ class Pipeline:
             values = ParameterSetter.values_for(params, recipe.subtask_id)
             for k in targets:
                 if k in getattr(self.grounder, "grasp_measured", ()):      # the search already checked both fingers
+                    # (grasp_measured is only filled by the grasp search, or by the free-side rule below)
                     continue
                 fd = self._finger_dir(recipe, values)
                 res = analyze_reach(obs, self.store.kps[k].pos[:2], fd, finger=self.env.profile.finger)

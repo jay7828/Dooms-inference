@@ -17,6 +17,21 @@ from ..perception.viz import draw_grid, encode_png
 from .base import Agent, AgentError
 
 CROP, ZOOM = 96, 5
+# Sub-switches of geometric grounding (ablation only). Every one defaults to on: all on == the single switch on.
+GEO_FACTORS = {
+    "snap": True,         # pointed position moved to the measured feature (face centre, opening, post top, bar)
+    "grasp": True,        # grasp search / finger direction across a measured face or bar, safe grasp depth
+    "insert_yaw": True,   # a measured square opening is turned square to the post
+    "insert_swap": True,  # the inserted point (not the handle) is what hovers over the post
+    "hold_down": True,    # a held object is moved with the gripper kept pointing down
+    "carry": True,        # carry up first, then across; minimum hover over the post
+    "wipe": True,         # wipe area measured from colour; firm, flat wiping
+    "clearance": True,    # blocked finger side: grip a square face across its free pair of sides
+    "crop": True,         # two arms: what lies outside the workspace is masked out (image and depth)
+    "reject": True,       # two arms: a grasp point with no measurable bar / handle is rejected (re-asked)
+    "pair": True,         # two arms: a handover's two grips are placed on the measured handle
+    "relook": True,       # two arms: a bar held in the air is measured again before the other hand takes it
+}
 
 
 class GroundingError(RuntimeError):
@@ -40,6 +55,8 @@ class VisionGrounder(Agent):
         self.pair_names: set[str] = set()      # the two grip points of a handover: placed on the handle afterwards (pipeline)
         self.workspace = None          # two arms: ((x0, x1), (y0, y1), (z0, z1)) the hands can act in; the rest is not shown
         self.geometric = True          # centre-type keypoints: the model picks the face, depth measures its centre
+        self.factors = dict(GEO_FACTORS)   # sub-switches of `geometric` (ablation only)
+        self.replay_workspace = None   # replay only: map saved workspace-crop pixels back without masking the scene
         self.table_repoints = 0        # points re-asked because they landed on the bare table
 
     # -- pointing ---------------------------------------------------------------------------
@@ -79,7 +96,10 @@ class VisionGrounder(Agent):
         own point whenever the object does not clearly have the feature."""
         self.measured.discard(r.name)
         self.grasp_measured.discard(r.name)
+        F = self.factors
         if r.name in self.wipe_names:
+            if not F["wipe"]:
+                return kp
             got = geometry.stain_region(obs, u, v)
             if got is None:
                 raise GroundingError(f"{r.name}: nothing there looks different from the bare surface")
@@ -88,26 +108,35 @@ class VisionGrounder(Agent):
         if self.bars:
             g = geometry.bar_point(obs, kp.pos, (u, v), max_width=self.max_open - 0.01) if r.name in self.grasp_names and obs.depth is not None else None
             if g is None:
-                if r.name not in self.grasp_names or obs.depth is None:
+                if r.name not in self.grasp_names or obs.depth is None or not F["reject"]:
                     return kp
                 raise GroundingError(f"{r.name}: there is no narrow part (handle, bar) at the pointed place that fits the gripper")
+            if not (F["snap"] or F["grasp"]):
+                return kp
             self.measured.add(r.name)
-            return Keypoint(r.name, g[0], np.array([0.0, 0.0, 1.0]), g[1], 180.0)
+            # snap: the measured position; grasp alone: the model's position, the measured bar direction
+            return Keypoint(r.name, g[0] if F["snap"] else kp.pos, np.array([0.0, 0.0, 1.0]), g[1], 180.0)
         if obs.depth is None or (_about_table(r) and r.name not in self.grasp_names):
             return kp
         up, new = np.array([0.0, 0.0, 1.0]), None
         if r.name in self.grasp_names:
             snapped = snap_to_face_centre(obs, kp, u, v)
             if snapped is not kp and self._fits(obs, snapped):
+                if not F["snap"]:
+                    return kp
                 new = snapped
             elif (w := geometry.solid_top_width(obs, u, v)) is not None and w < self.max_open - 0.01:
                 return kp            # one solid piece that fits the gripper (a round cap): nothing to search for
+            elif not F["grasp"]:
+                return kp
             else:
                 g = geometry.graspable_spot(obs, u, v, kp.pos[:2], self.max_open, self.finger)
                 # same surface the model pointed at (or through): not the top of something stacked on it
                 if g is not None and (abs(g[0][2] - kp.pos[2]) < 0.015 or kp.pos[2] < TABLE_Z):
                     new = Keypoint(r.name, g[0], up, g[1], 180.0)
                     self.grasp_measured.add(r.name)
+        elif not F["snap"]:
+            return kp
         else:
             # the wording may mention an opening in passing ("the post that goes through the hole"): the NAME decides,
             # and an object without an opening falls through to its top
@@ -136,14 +165,15 @@ class VisionGrounder(Agent):
     def _point_workspace(self, requests: list[KeypointRequest], obs: RGBDObservation):
         """Coarse pointing. With a known workspace the model sees only that part of the image, enlarged: what lies below the
         table (floor, table legs) or at the robots' bases cannot be an answer. Returns the points and the masked view."""
-        if self.workspace is None or obs.depth is None:
+        ws = self.workspace if self.workspace is not None else self.replay_workspace
+        if ws is None or obs.depth is None:
             return self._point(obs.rgb, requests, grid=80, label="coarse"), obs
         import cv2
         h, w = obs.depth.shape
         vs, us = np.mgrid[0:h, 0:w]
         p = points_world(obs, us.ravel(), vs.ravel())
         ok = obs.depth.ravel() > 0
-        for k, (lo, hi) in enumerate(self.workspace):
+        for k, (lo, hi) in enumerate(ws):
             ok &= (p[:, k] > lo) & (p[:, k] < hi)
         mask = cv2.morphologyEx(ok.reshape(h, w).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
         if mask.sum() < 400:
@@ -154,6 +184,8 @@ class VisionGrounder(Agent):
         k = max(1, min(6, int(900 / max(x1 - x0, y1 - y0))))
         big = cv2.resize(shown[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
         pts = self._point(big, requests, grid=80, label="coarse", extra=" This is the enlarged workspace; everything outside it is grey.")
+        if self.workspace is None:        # replay with the crop switched off: same answers, nothing masked
+            return {n: (x0 + u / k, y0 + v / k, vis) for n, (u, v, vis) in pts.items()}, obs
         return ({n: (x0 + u / k, y0 + v / k, vis) for n, (u, v, vis) in pts.items()},
                 replace(obs, rgb=shown, depth=np.where(mask, obs.depth, 0).astype(obs.depth.dtype)))
 

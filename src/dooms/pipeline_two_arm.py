@@ -63,7 +63,7 @@ class TwoArmPipeline(Pipeline):
         if isinstance(self.grounder, VisionGrounder):
             self.geo = bool(self.cfg["pipeline"].get("geometric_grounding", True))    # off only for ablations
             self.grounder.bars = self.geo
-            if self.geo:
+            if self.geo and self.gf["crop"]:
                 self.grounder.workspace = ((0.20, env.base1[0] - 0.20), (-0.50, 0.50), (-0.02, 0.30))
 
     # ------------------------------------------------ plan structure
@@ -148,7 +148,7 @@ class TwoArmPipeline(Pipeline):
     def _relook(self, recipe) -> None:
         """Before a hand reaches for something the other hand holds in the air: measure where that bar really is (the object
         tips and turns while the first gripper closes on it). No model call: the tracked point says where to look."""
-        for c in recipe.controllers if getattr(self, "geo", True) else ():
+        for c in recipe.controllers if getattr(self, "geo", True) and self.gf["relook"] else ():
             n = c.target
             if not (c.type == "PosAlign" and c.source == "eef_tcp" and c.axis == "z" and n and self._in_air(n)
                     and c.arm not in self.store.holders(n)) or n in self._looked:
@@ -190,7 +190,7 @@ class TwoArmPipeline(Pipeline):
         return None
 
     def _ground_plan(self, recipes, tag: str, names=None) -> None:
-        pair = self._handover_pair(recipes) if isinstance(self.grounder, VisionGrounder) and self.geo else None
+        pair = self._handover_pair(recipes) if isinstance(self.grounder, VisionGrounder) and self.geo and self.gf["pair"] else None
         todo = pair is not None and any(n not in self.store.kps and (names is None or n in names) for n in pair)
         self.grounder.pair_names = set(pair) if todo else set()
         super()._ground_plan(recipes, tag, names)
@@ -202,6 +202,8 @@ class TwoArmPipeline(Pipeline):
         uv = next((self.grounder.last_pixels[n] for n in pair if n in self.grounder.last_pixels), None)
         got = None if uv is None or obs.depth is None else handle_section(obs, uv)
         if got is None:
+            if not self.gf["reject"]:
+                return                   # keep the model's rough points (the pair was not refined)
             raise GroundingError(f"{pair[0]}, {pair[1]}: the object pointed at has no handle that can be measured")
         inner, free = got
         length = float(np.linalg.norm((inner - free)[:2]))
@@ -251,7 +253,7 @@ class TwoArmPipeline(Pipeline):
                             back = max(values[c.param], 0.08)
                             values[c.param], values[f"geo_back_{c.arm}"] = back, back * (1 if c.arm == 1 else -1)
                             x.param = f"geo_back_{c.arm}"
-            elif c.target in measured and kp.axis is not None:
+            elif self.gf["grasp"] and c.target in measured and kp.axis is not None:
                 set_rot("YawAlign", "eef_y", f"{c.target}_axis", c.arm, c.stage, 90.0, lambda x: x.type == "YawAlign")
                 if not any(x.type == "AxisAlign" and x.arm == c.arm and x.stage == c.stage for x in recipe.controllers):
                     set_rot("AxisAlign", "eef_z", "world_z", c.arm, c.stage, 180.0, lambda x: False)
